@@ -364,18 +364,11 @@ void handleVvtCamSignal(TriggerValue front, efitick_t nowNt, int index) {
 	// decoder state so the VVT engine-sync machinery below is allowed to run
 	// (it is gated on triggerState.getShaftSynchronized(), which is otherwise only
 	// set inside decodeTriggerEvent - a path the CX decoder bypasses entirely).
-	{
-		auto cxTriggerType = tc->primaryTriggerConfiguration.TriggerType.type;
-		if (isCitroenCxTrigger(cxTriggerType)
-				&& front == TriggerValue::RISE && index == 0) {
-			handleCitroenCxCamPulse(cxTriggerType);
-			// Mirror crank sync into the standard decoder so the VVT machinery
-			// below may run. On 145P1 the cam gives parity only; shaft sync
-			// arrives from the flywheel single tooth instead.
-			if (getCitroenCxTriggerState().crankSynced) {
-				tc->triggerState.setShaftSynchronized(true);
-			}
-		}
+	// On 145P1 the cam gives parity only; shaft sync arrives from the flywheel
+	// single tooth instead.
+	if (isCitroenCxTrigger(tc->primaryTriggerConfiguration.TriggerType.type)
+			&& front == TriggerValue::RISE && index == 0) {
+		tc->onCitroenCxCamPulse(nowNt);
 	}
 	// END CX Specific
 
@@ -554,6 +547,10 @@ void handleShaftSignal(int signalIndex, bool isRising, efitick_t timestamp) {
 	// only primary, respect invert settings
 	if (isPrimary) {
 		LogPrimaryTriggerTooth(timestamp, signal == SHAFT_PRIMARY_RISING);
+	} else if (getTriggerCentral()->primaryTriggerConfiguration.TriggerType.type == trigger_type_e::TT_CITROEN_CX_145P1_CRANK) {
+		// The composite log has no second trigger column: show the CX flywheel
+		// tooth as "Cam 2" so its position against the ring teeth can be read off
+		LogCamTriggerTooth(timestamp, 1, signal == SHAFT_SECONDARY_RISING);
 	}
 #endif /* EFI_TOOTH_LOGGER */
 
@@ -852,7 +849,12 @@ void TriggerCentral::handleShaftSignal(trigger_event_e signal, efitick_t timesta
 		}
 	}
 
-	if (!isToothExpectedNow(timestamp)) {
+	auto triggerType = primaryTriggerConfiguration.TriggerType.type;
+	// CX 145P1: the flywheel tooth on the second channel falls anywhere between
+	// ring teeth, so "too close to the last tooth" says nothing about it
+	bool isCitroenCxFlywheelTooth = isCitroenCxTrigger(triggerType)
+			&& (signal == SHAFT_SECONDARY_RISING || signal == SHAFT_SECONDARY_FALLING);
+	if (!isCitroenCxFlywheelTooth && !isToothExpectedNow(timestamp)) {
 		triggerIgnoredToothCount++;
 		return;
 	}
@@ -875,72 +877,9 @@ void TriggerCentral::handleShaftSignal(trigger_event_e signal, efitick_t timesta
 	efiAssertVoid(ObdCode::CUSTOM_TRIGGER_EVENT_TYPE, eventIndex >= 0 && eventIndex < HW_EVENT_TYPES, "signal type");
 	hwEventCounters[eventIndex]++;
 
-	auto triggerType = primaryTriggerConfiguration.TriggerType.type;
-
-
 	// START CX Specific triggering
 	if (isCitroenCxTrigger(triggerType)) {
-
-		handleCitroenCxTrigger(triggerType, signal, timestamp);
-
-		const auto& cx = getCitroenCxTriggerState();
-
-		// Note: cam pulses never arrive here. With the cam Hall on camInputs[0] they
-		// go straight to handleVvtCamSignal (see the CX hook there), and this stub
-		// shape has needSecondTriggerInput == false so handleShaftSignal() drops
-		// secondary events before this method is even called.
-		if (!cx.crankSynced || signal != SHAFT_PRIMARY_RISING) {
-			return;
-		}
-
-		// Mirror CX sync into the standard decoder state; setShaftSynchronized is
-		// otherwise only called inside decodeTriggerEvent, which we bypass.
-		if (!triggerState.getShaftSynchronized()) {
-			triggerState.setShaftSynchronized(true);
-		}
-
-		// Extend crank angle into 720-degree engine space using the cam-anchored
-		// revolution bit. Index 0 = first tooth after the cam pulse.
-		int revolution = cx.revolution;
-		float currentPhaseFromSyncPoint = cx.toothIndex * CX_TOOTH_SPACING + revolution * 360.0f;
-
-		int nextTooth = cx.toothIndex + 1;
-		int nextRevolution = revolution;
-		if (nextTooth >= CX_TOOTH_COUNT) {
-			nextTooth = 0;
-			nextRevolution ^= 1;
-		}
-		float nextPhaseFromSyncPoint = nextTooth * CX_TOOTH_SPACING + nextRevolution * 360.0f;
-
-		currentEngineDecodedPhase = wrapAngleMethod(
-				currentPhaseFromSyncPoint - tdcPosition(),
-				"cxEnginePhase", ObdCode::CUSTOM_ERR_6555);
-
-		{
-			chibios_rt::CriticalSectionLocker csl;
-			m_lastToothTimer.reset(timestamp);
-			m_lastToothPhaseFromSyncPoint = currentPhaseFromSyncPoint;
-		}
-
-		// 0..289 across the full 720-degree cycle; fires 0 exactly once per cycle,
-		// which rpmShaftPositionCallback relies on for its RPM period math.
-		int triggerIndexForListeners = cx.toothIndex + revolution * CX_TOOTH_COUNT;
-
-		reportEventToWaveChart(signal, triggerIndexForListeners, /*addOppositeEvent=*/true);
-
-		rpmShaftPositionCallback(signal, triggerIndexForListeners, timestamp);
-
-		tdcMarkCallback(triggerIndexForListeners, timestamp);
-
-		float nextPhase = wrapAngleMethod(
-				nextPhaseFromSyncPoint - tdcPosition(),
-				"cxNextPhase", ObdCode::CUSTOM_ERR_6555);
-
-		expectedNextPhase = nextPhase + tdcPosition();
-
-		mainTriggerCallback(triggerIndexForListeners, timestamp,
-				currentEngineDecodedPhase, nextPhase);
-
+		onCitroenCxShaftSignal(signal, timestamp);
 		return;
 	}
 	// END CX Specific triggering
@@ -1029,6 +968,125 @@ void TriggerCentral::handleShaftSignal(trigger_event_e signal, efitick_t timesta
 
 		expectedNextPhase = unexpected;
 	}
+}
+
+// Mirror the CX decoder state into the standard decoder state the rest of
+// rusEFI reads. setShaftSynchronized and the phase flag are otherwise only
+// driven from decodeTriggerEvent, which the CX path bypasses.
+void TriggerCentral::mirrorCitroenCxState() {
+	const auto& cx = getCitroenCxTriggerState();
+	if (triggerState.getShaftSynchronized() != cx.crankSynced) {
+		triggerState.setShaftSynchronized(cx.crankSynced);
+	}
+
+	bool phaseKnown = cx.crankSynced && cx.phaseSynced;
+	if (phaseKnown != triggerState.hasSynchronizedPhase()) {
+		if (phaseKnown) {
+			// remainder = current counter: no shift, only marks the phase as known.
+			// Directly from the CX decoder: the VVT path would wait for RPM.
+			triggerState.syncEnginePhase(2, triggerState.getSynchronizationCounter() % 2,
+					getEngineCycle(getEngineRotationState()->getOperationMode()));
+		} else {
+			// stall reset: the next start must not inherit the old parity
+			triggerState.resetHasFullSync();
+		}
+#if EFI_ENGINE_CONTROL
+		// getCurrentInjectionMode() swaps sequential for batch without phase on
+		// CX: rebuild the fuel schedule, as the cranking/running transition does
+		engine->injectionEvents.resetOverlapping();
+		engine->injectionEvents.addFuelEvents();
+#endif // EFI_ENGINE_CONTROL
+	}
+
+	cxRingTeethPerSync = cx.ringTeethPerSync;
+	cxSyncErrorTeeth = cx.lastSyncErrorTeeth;
+	cxCamDisagreementTeeth = cx.lastCamDisagreementTeeth;
+	cxMissedTeeth = cx.missedToothCounter;
+	cxCountCorrections = cx.countCorrectionCounter;
+	cxCamReanchors = cx.camReanchorCounter;
+	cxCamAngle = cx.lastCamAngle;
+	cxFlywheelPhase = cx.flywheelPhase;
+}
+
+void TriggerCentral::emitCitroenCxTooth(int indexIn720, efitick_t timestamp) {
+	float currentPhaseFromSyncPoint = indexIn720 * CX_TOOTH_SPACING;
+	float nextPhaseFromSyncPoint = ((indexIn720 + 1) % CX_CYCLE_TEETH) * CX_TOOTH_SPACING;
+
+	currentEngineDecodedPhase = wrapAngleMethod(
+			currentPhaseFromSyncPoint - tdcPosition(),
+			"cxEnginePhase", ObdCode::CUSTOM_ERR_6555);
+
+	{
+		chibios_rt::CriticalSectionLocker csl;
+		m_lastToothTimer.reset(timestamp);
+		m_lastToothPhaseFromSyncPoint = currentPhaseFromSyncPoint;
+	}
+
+	reportEventToWaveChart(SHAFT_PRIMARY_RISING, indexIn720, /*addOppositeEvent=*/true);
+
+	rpmShaftPositionCallback(SHAFT_PRIMARY_RISING, indexIn720, timestamp);
+
+	tdcMarkCallback(indexIn720, timestamp);
+
+	float nextPhase = wrapAngleMethod(
+			nextPhaseFromSyncPoint - tdcPosition(),
+			"cxNextPhase", ObdCode::CUSTOM_ERR_6555);
+
+	expectedNextPhase = nextPhaseFromSyncPoint;
+
+	mainTriggerCallback(indexIn720, timestamp, currentEngineDecodedPhase, nextPhase);
+}
+
+void TriggerCentral::onCitroenCxShaftSignal(trigger_event_e signal, efitick_t timestamp) {
+	handleCitroenCxTrigger(primaryTriggerConfiguration.TriggerType.type, signal, timestamp);
+	mirrorCitroenCxState();
+
+	const auto& cx = getCitroenCxTriggerState();
+	if (!cx.crankSynced || signal != SHAFT_PRIMARY_RISING) {
+		// flywheel tooth (145P1 second channel) or not synced yet
+		return;
+	}
+
+	if (cx.emitCount == 0) {
+		// Count correction swallowed this tooth: its position was emitted one
+		// tooth early. Re-stamp so phase extrapolation starts from here.
+		chibios_rt::CriticalSectionLocker csl;
+		m_lastToothTimer.reset(timestamp);
+		return;
+	}
+
+	// 0..289 across the full 720-degree cycle, each exactly once per cycle:
+	// rpmShaftPositionCallback measures RPM between index 0 events. More than
+	// one event when catching up on missed teeth (late by up to a few teeth,
+	// rather than lost).
+	for (int i = 0; i < cx.emitCount; i++) {
+		emitCitroenCxTooth((cx.firstEmitPosition + i) % CX_CYCLE_TEETH, timestamp);
+	}
+}
+
+void TriggerCentral::onCitroenCxCamPulse(efitick_t timestamp) {
+	bool movedOneRevolution = handleCitroenCxCamPulse(primaryTriggerConfiguration.TriggerType.type, timestamp);
+	if (movedOneRevolution) {
+		// 145P1 parity correction: the cycle, and listener index 0, moved by 360
+		// degrees. In the new frame the cycle started at the previous revolution
+		// start: restart the RPM period there, or the next index 0 would measure
+		// 360 degrees as a full cycle and read double RPM.
+		const auto& cx = getCitroenCxTriggerState();
+		if (cx.prevRevolutionStart != 0) {
+			engine->rpmCalculator.lastTdcTimer.reset(cx.prevRevolutionStart);
+		}
+		{
+			chibios_rt::CriticalSectionLocker csl;
+			m_lastToothPhaseFromSyncPoint = fmodf(m_lastToothPhaseFromSyncPoint + 360, 720);
+		}
+		if (expectedNextPhase) {
+			expectedNextPhase = fmodf(expectedNextPhase.Value + 360, 720);
+		}
+#if EFI_ENGINE_CONTROL
+		engine->injectionEvents.resetOverlapping();
+#endif // EFI_ENGINE_CONTROL
+	}
+	mirrorCitroenCxState();
 }
 
 static void triggerShapeInfo() {

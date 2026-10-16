@@ -206,7 +206,14 @@ public:
 
 	void applyCamGapOverride();
 	bool isMapCamSync(efitick_t nowNt, float currentPhase);
+
+	// Citroen CX custom decoder (trigger_citroen_cx.cpp) - bypasses decodeTriggerEvent
+	void onCitroenCxShaftSignal(trigger_event_e signal, efitick_t timestamp);
+	void onCitroenCxCamPulse(efitick_t timestamp);
 private:
+	void emitCitroenCxTooth(int indexIn720, efitick_t timestamp);
+	void mirrorCitroenCxState();
+
 	void decodeMapCam(int triggerIndexForListeners, efitick_t nowNt, float currentPhase);
 	void applyTriggerGapOverride();
 

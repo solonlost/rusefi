@@ -340,7 +340,9 @@ void rpmShaftPositionCallback(trigger_event_e ckpSignalType,
 	// PWM_PHASE_MAX_COUNT-sized instant RPM state, and the stub shape's
 	// eventAngles are meaningless for the 145-tooth wheel. Skip instant RPM;
 	// the once-per-cycle period math above provides RPM from the second
-	// cycle boundary onwards.
+	// cycle boundary onwards. The CX decoder emits each index exactly once per
+	// cycle (count corrections included) and restarts lastTdcTimer when 145P1
+	// moves the cycle by a revolution, so that period is always 720 degrees.
 	{
 		auto triggerType = engine->triggerCentral.primaryTriggerConfiguration.TriggerType.type;
 		if (isCitroenCxTrigger(triggerType)) {

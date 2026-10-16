@@ -12,6 +12,7 @@
 #include "pch.h"
 
 #include "trigger_central.h"
+#include "trigger_citroen_cx.h"
 #include "fuel_math.h"
 #include "advance_map.h"
 #include "speed_density.h"
@@ -582,7 +583,18 @@ bool Engine::isInShutdownMode() const {
 }
 
 injection_mode_e getCurrentInjectionMode() {
-	return getEngineRotationState()->isCranking() ? engineConfiguration->crankingInjectionMode : engineConfiguration->injectionMode;
+	injection_mode_e mode = getEngineRotationState()->isCranking() ? engineConfiguration->crankingInjectionMode : engineConfiguration->injectionMode;
+#if EFI_SHAFT_POSITION_INPUT
+	// Citroen CX: sequential needs the cam's 720-degree parity. 145P1 runs from
+	// the flywheel tooth before the first cam pulse (and on without the cam):
+	// fire batch until then, which does not depend on phase.
+	if (mode == IM_SEQUENTIAL
+			&& isCitroenCxTrigger(engine->triggerCentral.primaryTriggerConfiguration.TriggerType.type)
+			&& !engine->triggerCentral.triggerState.hasSynchronizedPhase()) {
+		mode = IM_BATCH;
+	}
+#endif // EFI_SHAFT_POSITION_INPUT
+	return mode;
 }
 
 /**

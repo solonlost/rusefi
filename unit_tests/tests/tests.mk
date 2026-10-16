@@ -24,6 +24,7 @@ TESTS_SRC_CPP = \
 	tests/trigger/test_real_cranking_nissan_vq40.cpp \
 	tests/trigger/test_real_cas_24_plus_1.cpp \
 	tests/trigger/test_real_citroen_cx.cpp \
+	tests/trigger/test_citroen_cx_synthetic.cpp \
 	tests/trigger/test_real_4b11.cpp \
 	tests/trigger/test_real_4g93.cpp \
 	tests/trigger/test_real_6g72_3000gt.cpp \

@@ -26,4 +26,15 @@ struct_no_prefix trigger_central_s
 
 	uint32_t triggerElapsedUs
 
+! Citroen CX custom decoder. Ring teeth per sync: P1 per flywheel tooth (145 healthy), M1 per cam pulse (290).
+! Flywheel phase: P1 flywheel tooth position in ring teeth after ring tooth 144.
+	uint16_t cxRingTeethPerSync;CX: ring teeth per sync;"teeth", 1, 0, 0, 300, 0
+	int16_t cxSyncErrorTeeth;CX: count error at last sync;"teeth", 1, 0, -145, 145, 0
+	int16_t cxCamDisagreementTeeth;CX: cam disagreement;"teeth", 1, 0, -145, 145, 0
+	uint16_t cxMissedTeeth;CX: missed ring teeth filled in;"teeth", 1, 0, 0, 65535, 0
+	uint16_t cxCountCorrections;CX: count corrections;"", 1, 0, 0, 65535, 0
+	uint16_t cxCamReanchors;CX: cam re-anchors/parity flips;"", 1, 0, 0, 65535, 0
+	float cxCamAngle;CX: cam angle after tooth 0;"deg", 1, 0, 0, 720, 1
+	float cxFlywheelPhase;CX: flywheel phase in ring gap;"teeth", 1, 0, -2, 3, 2
+
 end_struct
