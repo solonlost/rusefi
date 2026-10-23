@@ -36,5 +36,9 @@ struct_no_prefix trigger_central_s
 	uint16_t cxCamReanchors;CX: cam re-anchors/parity flips;"", 1, 0, 0, 65535, 0
 	float cxCamAngle;CX: cam angle after tooth 0;"deg", 1, 0, 0, 720, 1
 	float cxFlywheelPhase;CX: flywheel phase in ring gap;"teeth", 1, 0, -2, 3, 2
+! P1 sync source: 0 none (ring teeth only), 1 flywheel stud, 2 cam (stud missing or dead from power-up)
+	uint8_t cxSyncSource;CX: sync source;"", 1, 0, 0, 2, 0
+	bit cxStudMissing;CX: stud missing - cam backup
+	bit cxCamMissing;CX: cam missing
 
 end_struct

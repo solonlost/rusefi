@@ -50,6 +50,27 @@ static constexpr int CX_P1_FLYWHEEL_SETTLE_TEETH = 6;
 // previous one is in the other revolution.
 static constexpr int CX_P1_CAM_WINDOW_TEETH = CX_TOOTH_COUNT / 2;
 
+// 145P1 sync redundancy (stud or cam may fail)
+// Cam edge position, degrees after tooth 0, when vvtOffsets[0] holds no value
+// in (360, 720): measured on the car 2026-10-23 (705.32-705.50).
+static constexpr float CX_P1_DEFAULT_CAM_ANGLE = 705.4f;
+// The first cam pulse after stud sync sets parity when it is within this of
+// the stored position (either revolution). Elsewhere it has to repeat one
+// cycle later first, so a single stray edge cannot set parity.
+static constexpr int CX_P1_CAM_EXPECTED_WINDOW_TEETH = 12;
+// A sensor counts as missing after two revolutions (stud) or two cycles (cam)
+// of ring teeth without a pulse.
+static constexpr int CX_P1_STUD_MISSING_TEETH = 2 * CX_TOOTH_COUNT + 10;
+static constexpr int CX_P1_CAM_MISSING_TEETH = 2 * CX_CYCLE_TEETH + 10;
+// Stud dead from power-up: sync from the cam after this many pulses, each one
+// cycle (+/- tolerance) of ring teeth after the previous - the engine turns,
+// and a lone edge (key-on glitch) never qualifies.
+static constexpr int CX_P1_CAM_BACKUP_PULSES = 3;
+static constexpr int CX_P1_CAM_BACKUP_TOLERANCE_TEETH = 8;
+// Running on the cam (stud missing): re-anchor the count when the cam edge is
+// this far from its learned position.
+static constexpr float CX_P1_CAM_REANCHOR_TEETH = 0.75f;
+
 struct CitroenCxTriggerState {
 	bool crankSynced = false;
 	bool phaseSynced = false;
@@ -99,9 +120,21 @@ struct CitroenCxTriggerState {
 	// 145P1: large flywheel disagreement seen once, applied if it repeats.
 	int suspectFlywheelCorrection = 0;
 
-	// 145P1: cam position (0..289) at the previous cam pulse.
-	int camPosition = 0;
+	// 145P1: cam edge position in teeth after tooth 0, learned while the stud
+	// is the reference. Until learned the stored angle stands in.
+	float camTeeth = 0;
+	bool camTeethLearned = false;
 	uint8_t wrongParityStreak = 0;
+	// 145P1: first cam pulse after stud sync away from the stored position,
+	// accepted when the next one repeats it. -1 = none.
+	int camCandidate = -1;
+	// 145P1 before sync: cam pulses in a row one cycle of ring teeth apart
+	uint8_t consistentCamPulses = 0;
+	// 145P1 sensor health: no pulse for CX_P1_STUD_MISSING_TEETH /
+	// CX_P1_CAM_MISSING_TEETH ring teeth. Stud missing: the cam re-anchors
+	// the count. Cam missing: parity is kept by counting.
+	bool studMissing = false;
+	bool camMissing = false;
 
 	// Cam-vs-count disagreement at the most recent cam pulse, in teeth, signed.
 	// Live measurement of cam drive wind-up (chain wear gauge). Base and
@@ -127,6 +160,8 @@ struct CitroenCxTriggerState {
 	// Trigger-cycle angle of the last cam edge, degrees after tooth 0
 	float lastCamAngle = 0;
 
+	// Sensor the crank count is anchored to right now. 145P1: the stud, the cam
+	// while the stud is missing, None while both are missing.
 	CxSyncSource syncSource = CxSyncSource::None;
 };
 
@@ -143,6 +178,10 @@ void handleCitroenCxTrigger(trigger_type_e triggerType, trigger_event_e signal, 
 // second trigger channel (145P1 flywheel single tooth) only.
 // Returns true when the cam moved the cycle by one revolution (145P1 parity).
 bool handleCitroenCxCamPulse(trigger_type_e triggerType, efitick_t timestamp);
+// 145P1 stored cam edge position, degrees after tooth 0 (vvtOffsets[0]).
+// Values outside (360, 720) select CX_P1_DEFAULT_CAM_ANGLE.
+void setCitroenCxP1CamAngle(float degrees);
+float getCitroenCxP1CamAngle();
 const CitroenCxTriggerState& getCitroenCxTriggerState();
 
 void initializeCitroenCxStub(TriggerWaveform *s);

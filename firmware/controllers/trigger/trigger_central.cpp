@@ -458,7 +458,9 @@ void handleVvtCamSignal(TriggerValue front, efitick_t nowNt, int index) {
 
 	// Only do engine sync using one cam, other cams just provide VVT position.
 	if (index == engineConfiguration->engineSyncCam) {
-		angle_t crankOffset = adjustCrankPhase(camIndex);
+		// The CX decoder owns engine phase (mirrorCitroenCxState): here it would
+		// claim phase on any cam edge, including one the decoder is ignoring.
+		angle_t crankOffset = isCitroenCxTrigger(tc->primaryTriggerConfiguration.TriggerType.type) ? 0 : adjustCrankPhase(camIndex);
 		// vvtPosition was calculated against wrong crank zero position. Now that we have adjusted crank position we
 		// shall adjust vvt position as well
 		vvtPosition -= crankOffset;
@@ -1006,6 +1008,20 @@ void TriggerCentral::mirrorCitroenCxState() {
 	cxCamReanchors = cx.camReanchorCounter;
 	cxCamAngle = cx.lastCamAngle;
 	cxFlywheelPhase = cx.flywheelPhase;
+	cxSyncSource = (uint8_t)cx.syncSource;
+	cxStudMissing = cx.studMissing;
+	cxCamMissing = cx.camMissing;
+}
+
+// Once per revolution / cam pulse while 145P1 runs on one sensor
+static void reportCitroenCxBackup(const CitroenCxTriggerState& cx) {
+	if (cx.studMissing && cx.crankSynced) {
+		warning(ObdCode::OBD_Crankshaft_Position_Sensor_A_Circuit_Malfunction,
+			cx.camMissing ? "CX: flywheel stud and cam missing, ring teeth only" : "CX: flywheel stud missing, running on ring + cam");
+	}
+	if (cx.camMissing && cx.crankSynced) {
+		warning(ObdCode::OBD_Camshaft_Position_Sensor_Circuit_Range_Performance, "CX: cam missing, running on ring + stud");
+	}
 }
 
 void TriggerCentral::emitCitroenCxTooth(int indexIn720, efitick_t timestamp) {
@@ -1038,6 +1054,7 @@ void TriggerCentral::emitCitroenCxTooth(int indexIn720, efitick_t timestamp) {
 }
 
 void TriggerCentral::onCitroenCxShaftSignal(trigger_event_e signal, efitick_t timestamp) {
+	setCitroenCxP1CamAngle(engineConfiguration->vvtOffsets[0]);
 	handleCitroenCxTrigger(primaryTriggerConfiguration.TriggerType.type, signal, timestamp);
 	mirrorCitroenCxState();
 
@@ -1062,9 +1079,14 @@ void TriggerCentral::onCitroenCxShaftSignal(trigger_event_e signal, efitick_t ti
 	for (int i = 0; i < cx.emitCount; i++) {
 		emitCitroenCxTooth((cx.firstEmitPosition + i) % CX_CYCLE_TEETH, timestamp);
 	}
+
+	if (cx.toothIndex == 0) {
+		reportCitroenCxBackup(cx);
+	}
 }
 
 void TriggerCentral::onCitroenCxCamPulse(efitick_t timestamp) {
+	setCitroenCxP1CamAngle(engineConfiguration->vvtOffsets[0]);
 	bool movedOneRevolution = handleCitroenCxCamPulse(primaryTriggerConfiguration.TriggerType.type, timestamp);
 	if (movedOneRevolution) {
 		// 145P1 parity correction: the cycle, and listener index 0, moved by 360
@@ -1087,6 +1109,7 @@ void TriggerCentral::onCitroenCxCamPulse(efitick_t timestamp) {
 #endif // EFI_ENGINE_CONTROL
 	}
 	mirrorCitroenCxState();
+	reportCitroenCxBackup(getCitroenCxTriggerState());
 }
 
 static void triggerShapeInfo() {

@@ -3,9 +3,20 @@
 #include "trigger_universal.h"
 
 static CitroenCxTriggerState s_cxState;
+// Configuration, not state: survives resets
+static float s_p1CamAngle = CX_P1_DEFAULT_CAM_ANGLE;
 
 void resetCitroenCxTriggerState() {
 	s_cxState = CitroenCxTriggerState{};
+}
+
+void setCitroenCxP1CamAngle(float degrees) {
+	// the cam belongs in revolution 1 of the P1 cycle
+	s_p1CamAngle = degrees > 360 && degrees < 720 ? degrees : CX_P1_DEFAULT_CAM_ANGLE;
+}
+
+float getCitroenCxP1CamAngle() {
+	return s_p1CamAngle;
 }
 
 const CitroenCxTriggerState& getCitroenCxTriggerState() {
@@ -57,6 +68,22 @@ static int signedRevolutionDistance(int actual, int expected) {
 
 static int roundToInt(float value) {
 	return (int)floorf(value + 0.5f);
+}
+
+// Signed circular distance in teeth over the cycle, range [-145, 145)
+static float signedCycleDistance(float actual, float expected) {
+	float d = fmodf(actual - expected, CX_CYCLE_TEETH);
+	if (d < -CX_TOOTH_COUNT) {
+		d += CX_CYCLE_TEETH;
+	} else if (d >= CX_TOOTH_COUNT) {
+		d -= CX_CYCLE_TEETH;
+	}
+	return d;
+}
+
+// 145P1: where the cam edge should be, in teeth after tooth 0
+static float expectedCamTeeth(const CitroenCxTriggerState& s) {
+	return s.camTeethLearned ? s.camTeeth : s_p1CamAngle / CX_TOOTH_SPACING;
 }
 
 // Ring teeth since the last primary rise, as a fraction of the tooth period;
@@ -170,19 +197,12 @@ static void handleSecondarySync145P1(CitroenCxTriggerState& s, efitick_t timesta
 	float sinceRise = teethSinceLastRise(s, timestamp);
 
 	if (!s.crankSynced) {
+		// First sync after power-up or a stall comes from the stud alone. Cam
+		// edges before it are ignored (a key-on Hall glitch was seen on
+		// 2026-10-23); parity waits for the first cam pulse after this tooth.
 		s.ringTeethSinceFlywheel = 0;
 		s.syncSource = CxSyncSource::FlywheelPlusOne;
-		if (s.ringTeethSinceCam < CX_TOOTH_COUNT) {
-			// The cam came during the revolution before this tooth: this tooth
-			// starts the cycle, phase is known from the start
-			anchor(s, CX_CYCLE_TEETH - 1);
-			s.phaseSynced = true;
-			s.camPosition = wrapCycle(CX_CYCLE_TEETH - 1 - s.ringTeethSinceCam);
-			s.lastCamAngle = s.camPosition * CX_TOOTH_SPACING;
-		} else {
-			// Parity unknown until the first cam pulse
-			anchor(s, CX_TOOTH_COUNT - 1);
-		}
+		anchor(s, CX_TOOTH_COUNT - 1);
 		s.flywheelPhaseValid = sinceRise >= 0;
 		s.flywheelPhase = s.flywheelPhaseValid ? sinceRise : 0;
 		return;
@@ -239,6 +259,24 @@ static void handleSecondarySync145P1(CitroenCxTriggerState& s, efitick_t timesta
 	}
 	s.ringTeethPerSync = s.ringTeethSinceFlywheel;
 	s.ringTeethSinceFlywheel = 0;
+	// Back on the stud (it is crank-mounted, no chain: it wins on crank position)
+	s.studMissing = false;
+	s.syncSource = CxSyncSource::FlywheelPlusOne;
+}
+
+// 145P1: after each primary rise. A sensor that stays silent while ring teeth
+// arrive is missing; the other one carries on (see handleCamSync145P1).
+static void updateSensorHealth145P1(CitroenCxTriggerState& s) {
+	if (!s.crankSynced) {
+		return;
+	}
+	s.studMissing = s.ringTeethSinceFlywheel > CX_P1_STUD_MISSING_TEETH;
+	s.camMissing = s.ringTeethSinceCam > CX_P1_CAM_MISSING_TEETH;
+	if (!s.studMissing) {
+		s.syncSource = CxSyncSource::FlywheelPlusOne;
+	} else {
+		s.syncSource = s.camMissing ? CxSyncSource::None : CxSyncSource::CamPulse;
+	}
 }
 
 // Base variant (145M1): the cam is the sole absolute reference. The first
@@ -303,55 +341,100 @@ static void handleCamSyncWithCheck(CitroenCxTriggerState& s, efitick_t timestamp
 	}
 }
 
-// 145P1: cam provides 720-degree parity only, against a chain-free crank
-// reference. Mechanical requirement: the cam edge arrives in revolution 1
+// 145P1: cam provides 720-degree parity, and the crank reference while the
+// stud is missing. Mechanical requirement: the cam edge arrives in revolution 1
 // (positions 145..289, the crank revolution preceding the cycle-start flywheel
-// tooth) well clear of both flywheel teeth: the first pulse decides parity by
-// that rule. Later pulses only have to stay within half a revolution of the
-// previous one, so cam flutter never flips the cycle.
+// tooth). The first pulse after stud sync sets parity against the stored cam
+// angle; later pulses only have to stay within half a revolution of the
+// learned position, so cam flutter never flips the cycle.
 // Returns true when the cycle moved by one revolution.
 static bool handleCamSync145P1(CitroenCxTriggerState& s, efitick_t timestamp) {
 	resetIfStalled(s, timestamp);
+	uint16_t teethSinceCam = s.ringTeethSinceCam;
 	s.ringTeethSinceCam = 0;
+	s.camMissing = false;
+	float sinceRise = maxF(teethSinceLastRise(s, timestamp), 0);
 
 	if (!s.crankSynced) {
-		// Parity gets resolved at the first flywheel tooth, see ringTeethSinceCam
+		// No stud yet. Only a run of pulses one cycle apart, with the engine
+		// turning, counts: then the stud is dead from power-up and the cam
+		// syncs like 145M1, at the stored cam angle.
+		bool oneCycleApart = std::abs(teethSinceCam - CX_CYCLE_TEETH) <= CX_P1_CAM_BACKUP_TOLERANCE_TEETH;
+		s.consistentCamPulses = oneCycleApart ? minI(s.consistentCamPulses + 1, CX_P1_CAM_BACKUP_PULSES) : 1;
+		if (s.consistentCamPulses >= CX_P1_CAM_BACKUP_PULSES) {
+			float camTeeth = expectedCamTeeth(s);
+			anchor(s, roundToInt(camTeeth - sinceRise));
+			s.phaseSynced = true;
+			s.studMissing = true;
+			s.syncSource = CxSyncSource::CamPulse;
+			s.lastCamAngle = camTeeth * CX_TOOTH_SPACING;
+		}
 		return false;
 	}
 
 	int camPosition = effectivePosition(s);
-	float sinceRise = teethSinceLastRise(s, timestamp);
-	bool flip;
+	float expected = expectedCamTeeth(s);
+	bool flip = false;
 	if (!s.phaseSynced) {
-		flip = camPosition < CX_TOOTH_COUNT;
+		int d = signedToothDistance(camPosition, roundToInt(expected));
+		if (std::abs(d) <= CX_P1_CAM_EXPECTED_WINDOW_TEETH) {
+			flip = false;
+		} else if (std::abs(d) >= CX_TOOTH_COUNT - CX_P1_CAM_EXPECTED_WINDOW_TEETH) {
+			flip = true;
+		} else if (s.camCandidate >= 0 && std::abs(signedToothDistance(camPosition, s.camCandidate)) <= 2) {
+			// Not where the stored angle says (cam timing moved?) but repeating:
+			// fall back to the revolution-1 rule
+			flip = camPosition < CX_TOOTH_COUNT;
+		} else {
+			// A stray edge, or the cam somewhere new: wait for it to repeat
+			s.camCandidate = camPosition;
+			s.lastCamAngle = (camPosition + sinceRise) * CX_TOOTH_SPACING;
+			return false;
+		}
 		s.phaseSynced = true;
 		s.wrongParityStreak = 0;
-	} else {
-		int d = signedToothDistance(camPosition, s.camPosition);
-		if (std::abs(d) <= CX_P1_CAM_WINDOW_TEETH) {
-			s.lastCamDisagreementTeeth = d;
-			s.wrongParityStreak = 0;
-			flip = false;
-		} else {
-			// Parity error - should be rare. A single stray pulse (noise on the
-			// Hall input) must not move the cycle by 360 degrees; two in a row do.
-			s.wrongParityStreak++;
-			flip = s.wrongParityStreak >= 2;
-			if (!flip) {
-				s.lastCamAngle = (camPosition + maxF(sinceRise, 0)) * CX_TOOTH_SPACING;
-				return false;
-			}
-			s.wrongParityStreak = 0;
-			s.camReanchorCounter++;
+		s.camCandidate = -1;
+		if (flip) {
+			setPosition(s, s.position + CX_TOOTH_COUNT);
+			camPosition = wrapCycle(camPosition + CX_TOOTH_COUNT);
 		}
+		if (!s.studMissing) {
+			s.camTeeth = camPosition + sinceRise;
+			s.camTeethLearned = true;
+		}
+		s.lastCamAngle = (camPosition + sinceRise) * CX_TOOTH_SPACING;
+		return flip;
 	}
 
-	if (flip) {
-		setPosition(s, s.position + CX_TOOTH_COUNT);
-		camPosition = wrapCycle(camPosition + CX_TOOTH_COUNT);
+	float observed = camPosition + sinceRise;
+	float error = signedCycleDistance(observed, expected);
+	if (std::abs(error) <= CX_P1_CAM_WINDOW_TEETH) {
+		s.lastCamDisagreementTeeth = roundToInt(error);
+		s.wrongParityStreak = 0;
+		if (s.studMissing) {
+			// Running on ring + cam: re-anchor the count at the learned position
+			if (std::abs(error) >= CX_P1_CAM_REANCHOR_TEETH) {
+				s.lastSyncErrorTeeth = roundToInt(error);
+				correctCount(s, -roundToInt(error));
+			}
+		} else {
+			// The stud is the reference: follow slow cam drive drift
+			s.camTeeth = expected + 0.25f * error;
+			s.camTeethLearned = true;
+		}
+	} else {
+		// Parity error - should be rare. A single stray pulse (noise on the
+		// Hall input) must not move the cycle by 360 degrees; two in a row do.
+		s.wrongParityStreak++;
+		flip = s.wrongParityStreak >= 2;
+		if (flip) {
+			s.wrongParityStreak = 0;
+			s.camReanchorCounter++;
+			setPosition(s, s.position + CX_TOOTH_COUNT);
+			camPosition = wrapCycle(camPosition + CX_TOOTH_COUNT);
+		}
 	}
-	s.camPosition = camPosition;
-	s.lastCamAngle = (camPosition + maxF(sinceRise, 0)) * CX_TOOTH_SPACING;
+	s.lastCamAngle = (camPosition + sinceRise) * CX_TOOTH_SPACING;
 	return flip;
 }
 
@@ -377,6 +460,9 @@ void handleCitroenCxTrigger(trigger_type_e triggerType, trigger_event_e signal, 
 	}
 	if (signal == SHAFT_PRIMARY_RISING) {
 		handlePrimaryRise145(s_cxState, timestamp);
+		if (triggerType == trigger_type_e::TT_CITROEN_CX_145P1_CRANK) {
+			updateSensorHealth145P1(s_cxState);
+		}
 	} else if (signal == SHAFT_SECONDARY_RISING && triggerType == trigger_type_e::TT_CITROEN_CX_145P1_CRANK) {
 		handleSecondarySync145P1(s_cxState, timestamp);
 	}
