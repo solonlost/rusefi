@@ -155,6 +155,9 @@ static void handlePrimaryRise145(CitroenCxTriggerState& s, efitick_t timestamp) 
 	}
 	s.lastPrimaryRise = timestamp;
 
+	if (s.ringTeethSinceStart < UINT16_MAX) {
+		s.ringTeethSinceStart++;
+	}
 	if (s.ringTeethSinceFlywheel < UINT16_MAX) {
 		s.ringTeethSinceFlywheel++;
 	}
@@ -279,6 +282,14 @@ static void updateSensorHealth145P1(CitroenCxTriggerState& s) {
 	}
 }
 
+// Base and cam-check variants sync from the cam alone: only while ring teeth
+// arrive, so a cam edge with the engine standing still (key-on glitch) is
+// ignored instead of anchoring a count that the first real cam pulse would
+// then have to jump.
+static bool camMaySync(const CitroenCxTriggerState& s) {
+	return s.crankSynced || s.ringTeethSinceStart >= CX_CAM_SYNC_MIN_RING_TEETH;
+}
+
 // Base variant (145M1): the cam is the sole absolute reference. The first
 // pulse parks the count so the NEXT primary rise becomes tooth 0 of
 // revolution 0 - start of the engine cycle. 720-space index 0 then fires on a
@@ -289,6 +300,9 @@ static void updateSensorHealth145P1(CitroenCxTriggerState& s) {
 // timing one-for-one.
 static void handleCamSyncBase(CitroenCxTriggerState& s, efitick_t timestamp) {
 	resetIfStalled(s, timestamp);
+	if (!camMaySync(s)) {
+		return;
+	}
 	if (s.crankSynced) {
 		s.ringTeethPerSync = s.ringTeethSinceCam;
 	}
@@ -314,6 +328,9 @@ static void handleCamSyncBase(CitroenCxTriggerState& s, efitick_t timestamp) {
 // (measured +/-0.65 tooth at cranking) is recorded but does not move timing.
 static void handleCamSyncWithCheck(CitroenCxTriggerState& s, efitick_t timestamp) {
 	resetIfStalled(s, timestamp);
+	if (!camMaySync(s)) {
+		return;
+	}
 	if (s.crankSynced) {
 		s.ringTeethPerSync = s.ringTeethSinceCam;
 	}

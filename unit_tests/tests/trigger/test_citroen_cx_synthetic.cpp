@@ -1115,3 +1115,69 @@ TEST(citroenCxSynthetic, p1StrayCamAfterSyncIgnored) {
 		EXPECT_EQ(0u, getCitroenCxTriggerState().camReanchorCounter);
 	}
 }
+
+// ---- 145M1 / cam-check: cam sync only with the engine turning ----
+
+// Both sync from the cam alone. A key-on Hall edge before cranking is ignored,
+// so the first real cam pulse anchors the count and nothing has to jump.
+// Tooth 0 is the first ring tooth after the cam edge at 300 degrees: ring
+// tooth 121 (145M1 position 0; cam-check position 283, its park index + 1).
+TEST(citroenCxSynthetic, camAnchoredKeyOnGlitchIgnored) {
+	for (auto [type, truthShift] : { std::pair<trigger_type_e, int>{ trigger_type_e::TT_CITROEN_CX_145M1_CRANK, 121 },
+			{ trigger_type_e::TT_CITROEN_CX_145_CAM_CHECK, 121 - (CX_CAM_CHECK_PARK_INDEX + CX_TOOTH_COUNT + 1) + CX_CYCLE_TEETH } }) {
+		for (double before : { 5'000.0, 50'000.0, 1'150'000.0 }) {
+			CxSimConfig c;
+			c.camAngle = 300;
+			c.camGlitchBeforeStartUs = { before };
+			c.cycles = 4;
+			auto edges = makeCxEdges(c);
+			auto run = runCxDecoder(type, edges, truthShift);
+
+			expectContinuous(run);
+			EXPECT_EQ(firstCamAngleFrom(edges, 0), run.syncAtAngle) << "type " << (int)type << " glitch " << before;
+			EXPECT_GT(run.checked, 2 * CX_CYCLE_TEETH);
+			EXPECT_EQ(0, run.mismatches);
+			EXPECT_EQ(0u, getCitroenCxTriggerState().countCorrectionCounter);
+			EXPECT_EQ(0u, getCitroenCxTriggerState().camReanchorCounter);
+		}
+	}
+}
+
+// A cam edge within the first few ring teeth of cranking is ignored too: the
+// next pulse, one cycle later, syncs.
+TEST(citroenCxSynthetic, m1CamRightAtCrankingStartWaitsOneCycle) {
+	CxSimConfig c;
+	c.camAngle = 105; // start at 100: about 2 ring teeth in
+	c.cycles = 4;
+	auto edges = makeCxEdges(c);
+	auto run = runCxDecoder(trigger_type_e::TT_CITROEN_CX_145M1_CRANK, edges, 43);
+
+	expectContinuous(run);
+	EXPECT_EQ(firstCamAngleFrom(edges, 106), run.syncAtAngle);
+	EXPECT_EQ(0, run.mismatches);
+}
+
+TEST(citroenCxSynthetic, m1KeyOnCamGlitchIgnoredEngine) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+	setUpCxEngine(eth, trigger_type_e::TT_CITROEN_CX_145M1_CRANK);
+
+	CxSimConfig c;
+	c.camAngle = 300;
+	c.camGlitchBeforeStartUs = { 50'000 };
+	c.cycles = 6;
+	auto edges = makeCxEdges(c);
+	double firstCam = firstCamAngleFrom(edges, 0);
+	bool syncBeforeCam = false;
+	CxRpmWatch rpm{ 180 };
+	feedCxEngine(eth, edges, [&](const CxEdge& e) {
+		rpm.sample();
+		if (e.angle < firstCam) {
+			syncBeforeCam |= engine->triggerCentral.triggerState.getShaftSynchronized();
+		}
+	});
+
+	EXPECT_FALSE(syncBeforeCam);
+	rpm.expectSane();
+	EXPECT_TRUE(engine->triggerCentral.triggerState.hasSynchronizedPhase());
+	EXPECT_EQ(0, engine->triggerCentral.cxCountCorrections);
+}

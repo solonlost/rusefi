@@ -25,6 +25,11 @@ static constexpr int CX_CAM_CHECK_PARK_INDEX = 137;
 // Cam-check: measured cam flutter at cranking is +/-0.65 tooth (chain wind-up
 // plus quantization); re-anchor only above this, i.e. on genuine count corruption.
 static constexpr int CX_CAM_REANCHOR_THRESHOLD = 3;
+// Base and cam-check variants: the first cam edge anchors the count only once
+// at least this many ring teeth have arrived since power-up or a stall (about
+// 20 degrees), i.e. the engine turns. A Hall edge at key-on (seen on the car
+// 2026-10-23) has none.
+static constexpr int CX_CAM_SYNC_MIN_RING_TEETH = 8;
 // A ring tooth period this many times the previous one means teeth went
 // missing (VR input loses ~2 teeth per 720 degrees at 550-1000 rpm, 2026-06-28
 // logs). Cranking changes the period by a few percent per tooth at most.
@@ -107,6 +112,8 @@ struct CitroenCxTriggerState {
 	efitick_t lastRevolutionStart = 0;
 	efitick_t prevRevolutionStart = 0;
 
+	// Raw primary rises since power-up or a stall (saturating)
+	uint16_t ringTeethSinceStart = 0;
 	// Raw primary rises since the last flywheel tooth (145P1) or cam pulse.
 	uint16_t ringTeethSinceFlywheel = 0;
 	uint16_t ringTeethSinceCam = UINT16_MAX;
