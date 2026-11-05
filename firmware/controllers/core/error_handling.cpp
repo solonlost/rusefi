@@ -103,13 +103,7 @@ void errorHandlerInit() {
 
 	sramState->BootCount++;
 
-	if (engineConfiguration->rethrowHardFault) {
-		backupErrorState *err = &lastBootError;
-		if (err->Cookie == ErrorCookie::HardFault) {
-		    criticalError("Last boot had hard fault type: %lx addr: %lx CSFR: %lx",
-		    	err->FaultType, err->FaultAddress, err->Csfr);
-		}
-	}
+	// rethrowHardFault: see errorHandlerCheckLastBoot, the configuration is not loaded yet
 
 	Reset_Cause_t cause = getMCUResetCause();
 	// if reset by watchdog, signal a fatal error
@@ -122,6 +116,47 @@ void errorHandlerInit() {
 	addConsoleAction("chibi_fault", [](){ chDbgCheck(0); } );
 	addConsoleAction("soft_fault", [](){ firmwareError(ObdCode::RUNTIME_CRITICAL_TEST_ERROR, "firmwareError: %d", getRusEfiVersion()); });
 	addConsoleAction("hard_fault", [](){ causeHardFault(); } );
+}
+
+void errorHandlerCheckLastBoot() {
+#if EFI_BACKUP_SRAM
+	backupErrorState *err = &lastBootError;
+	if (engineConfiguration->rethrowHardFault) {
+		if (err->Cookie == ErrorCookie::HardFault) {
+			criticalError("Last boot had hard fault type: %lx addr: %lx CSFR: %lx PC: %lx",
+				err->FaultType, err->FaultAddress, err->Csfr, err->FaultCtx.pc);
+		} else if (err->Cookie == ErrorCookie::ChibiOsPanic) {
+			criticalError("Last boot had ChibiOS panic %s %s:%d", err->msg, err->file, err->line);
+		}
+	}
+	errorHandlerReportLastBoot();
+#endif // EFI_BACKUP_SRAM
+}
+
+void errorHandlerReportLastBoot() {
+#if EFI_BACKUP_SRAM
+	backupErrorState *err = &lastBootError;
+	if (getTimeNowS() > 120) {
+		return;
+	}
+	// warningTsReport: the text shows in TunerStudio and lights its error indicator,
+	// without stopping fuel and spark the way criticalError does
+	switch (err->Cookie) {
+	case ErrorCookie::HardFault:
+		warningTsReport(ObdCode::OBD_PCM_Processor_Fault, "Last boot crashed: hard fault type %lx CFSR %lx PC %lx",
+			err->FaultType, err->Csfr, err->FaultCtx.pc);
+		break;
+	case ErrorCookie::ChibiOsPanic:
+		warningTsReport(ObdCode::OBD_PCM_Processor_Fault, "Last boot crashed: ChibiOS panic %s %s:%d",
+			err->msg, err->file, err->line);
+		break;
+	case ErrorCookie::FirmwareError:
+		warningTsReport(ObdCode::OBD_PCM_Processor_Fault, "Last boot: %s", err->msg);
+		break;
+	default:
+		break;
+	}
+#endif // EFI_BACKUP_SRAM
 }
 
 bool errorHandlerIsStartFromError() {

@@ -48,6 +48,10 @@ static constexpr int CX_MAX_SMOOTH_CORRECTION = 8;
 // 145P1: a flywheel tooth disagreeing with the count by more than this is
 // ignored once (noise on the flywheel input), and applied if it repeats.
 static constexpr int CX_P1_MAX_IMMEDIATE_CORRECTION = 2;
+// 145P1: a flywheel tooth further than this from a whole number of teeth off
+// (that is, near half a tooth) is ambiguous: which ring tooth it goes with is a
+// guess, so it too is applied only if it repeats.
+static constexpr float CX_P1_AMBIGUOUS_STUD_TEETH = 0.35f;
 // 145P1: flywheel teeth averaged after the anchor before the frame settles
 // on ring tooth 0 = the first ring tooth after the flywheel tooth on average.
 static constexpr int CX_P1_FLYWHEEL_SETTLE_TEETH = 6;

@@ -161,6 +161,36 @@ static ExtiQueue<ExtiQueueEntry, 32> queue;
 
 static uint8_t overflowCounter = 0;
 
+// On a CX (2026-10-30) this interrupt was found at priority 0 ("bad isr priority
+// at VectorBC"): above the kernel, so the trigger decoder could preempt the
+// scheduler's critical sections. Nothing in the firmware writes it after
+// efiExtiInit(). Rather than stop the engine (firmwareError), put it back and
+// report it from the slow callback.
+static volatile uint32_t handoffPriorityRestores = 0;
+static volatile uint8_t badHandoffPriority = 0;
+
+static void restoreHandoffPriority() {
+	uint8_t actual = NVIC->IP[I2C1_EV_IRQn];
+	if (actual != NVIC_PRIORITY_MASK(EFI_IRQ_EXTI_HANDOFF_PRIORITY)) {
+		NVIC->IP[I2C1_EV_IRQn] = NVIC_PRIORITY_MASK(EFI_IRQ_EXTI_HANDOFF_PRIORITY);
+		badHandoffPriority = actual;
+		handoffPriorityRestores++;
+	}
+}
+
+void checkExtiHandoffPriority() {
+	static uint32_t reported = 0;
+	{
+		chibios_rt::CriticalSectionLocker csl;
+		restoreHandoffPriority();
+	}
+	if (handoffPriorityRestores != reported) {
+		reported = handoffPriorityRestores;
+		warning(ObdCode::RUNTIME_CRITICAL_WRONG_IRQ_PRIORITY, "EXTI handoff priority was %02x, restored (%lu times)",
+			badHandoffPriority, reported);
+	}
+}
+
 CH_IRQ_HANDLER(STM32_I2C1_EVENT_HANDLER) {
 	OSAL_IRQ_PROLOGUE();
 
@@ -190,7 +220,7 @@ CH_IRQ_HANDLER(STM32_I2C1_EVENT_HANDLER) {
 		}
 	}
 
-	assertInterruptPriority(__func__, EFI_IRQ_EXTI_HANDOFF_PRIORITY);
+	restoreHandoffPriority();
 
 	OSAL_IRQ_EPILOGUE();
 }
@@ -265,6 +295,8 @@ void efiExtiDisablePin(brain_pin_e) { }
 uint8_t getExtiOverflowCounter() {
 	return 0;
 }
+
+void checkExtiHandoffPriority() { }
 
 #endif
 

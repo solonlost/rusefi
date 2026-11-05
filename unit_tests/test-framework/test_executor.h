@@ -26,7 +26,14 @@ public:
 	scheduling_s * getForUnitTest(int index);
 
 	void setMockExecutor(Scheduler* exec);
+
+	// The production SingleTimerExecutor runs every action that is already due
+	// from inside schedule(), that is from whichever interrupt is scheduling (the
+	// trigger handler). Off by default: tests then only run actions from
+	// setTimeAndInvokeEvents*().
+	bool executeDueOnSchedule = false;
 private:
+	bool m_executingDue = false;
 	EventQueue schedulingQueue;
 	Scheduler* m_mockExecutor = nullptr;
 };

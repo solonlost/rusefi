@@ -38,4 +38,12 @@ private:
 	 * some RAM and probably not needed yet.
 	 */
 	AngleBasedEvent *m_angleBasedEventsHead = nullptr;
+
+	/**
+	 * Events due before the next tooth, waiting to be handed to the time-based
+	 * scheduler. A member, not a local list: handing one event over may run other
+	 * already due actions from inside the time-based scheduler, and overdwell
+	 * protection then cancels its spark, which must still find it here.
+	 */
+	AngleBasedEvent *m_dueEventsHead = nullptr;
 };

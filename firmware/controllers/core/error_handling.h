@@ -160,6 +160,12 @@ void errorHandlerInit();
 bool errorHandlerIsStartFromError();
 // If there was an error on the last boot, print out information about it now and reset state.
 void errorHandlerShowBootReasonAndErrors();
+// Once the configuration is loaded (errorHandlerInit runs before it, on defaults):
+// rethrowHardFault for a hard fault or ChibiOS panic on the last boot
+void errorHandlerCheckLastBoot();
+// Slow callback: keeps the last boot's crash on the TunerStudio warning list,
+// with its text, for the first minutes after boot
+void errorHandlerReportLastBoot();
 
 //void errorHandlerWriteReportFile(FIL *fd);
 

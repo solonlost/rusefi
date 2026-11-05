@@ -53,6 +53,12 @@ void TestExecutor::schedule(const char *msg, scheduling_s* scheduling, efitick_t
     	scheduleTime = US2NT(NT2US(timeNt));
    	}
 	schedulingQueue.insertTask(scheduling, scheduleTime, action);
+
+	if (executeDueOnSchedule && !m_executingDue) {
+		m_executingDue = true;
+		schedulingQueue.executeAll(getTimeNowNt());
+		m_executingDue = false;
+	}
 }
 
 void TestExecutor::cancel(scheduling_s* s) {

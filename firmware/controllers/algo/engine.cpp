@@ -11,6 +11,10 @@
 
 #include "pch.h"
 
+#if EFI_PROD_CODE
+#include "digital_input_exti.h"
+#endif // EFI_PROD_CODE
+
 #include "trigger_central.h"
 #include "trigger_citroen_cx.h"
 #include "fuel_math.h"
@@ -153,6 +157,13 @@ std::optional<setup_custom_board_overrides_type> custom_board_onEngineStopped;
 
 void Engine::periodicSlowCallback() {
 	ScopePerf perf(PE::EnginePeriodicSlowCallback);
+
+#if EFI_PROD_CODE
+	errorHandlerReportLastBoot();
+#if HAL_USE_PAL
+	checkExtiHandoffPriority();
+#endif // HAL_USE_PAL
+#endif // EFI_PROD_CODE
 
 #if EFI_SHAFT_POSITION_INPUT
 	// Re-read config in case it's changed

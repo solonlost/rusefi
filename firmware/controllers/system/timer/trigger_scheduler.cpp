@@ -26,6 +26,25 @@ bool TriggerScheduler::assertNotInList(AngleBasedEvent *head, AngleBasedEvent *e
 	return false;
 }
 
+// Unlinks element if it is in the list. Safe on an empty list (utlist's
+// LL_DELETE2 dereferences a null head).
+static void removeFromList(AngleBasedEvent *&head, AngleBasedEvent *element) {
+	AngleBasedEvent **link = &head;
+	int counter = 0;
+	while (*link) {
+		if (++counter > QUEUE_LENGTH_LIMIT) {
+			firmwareError(ObdCode::CUSTOM_ERR_LOOPED_QUEUE, "Looped queue?");
+			return;
+		}
+		if (*link == element) {
+			*link = element->nextToothEvent;
+			element->nextToothEvent = nullptr;
+			return;
+		}
+		link = &(*link)->nextToothEvent;
+	}
+}
+
 void TriggerScheduler::schedule(const char *msg, AngleBasedEvent* event, angle_t angle, action_s const& action) {
 	event->setAngle(angle);
 
@@ -79,7 +98,7 @@ void TriggerScheduler::schedule(const char *msg, AngleBasedEvent* event, action_
 		// TODO: This is O(n), consider some other way of detecting if in a list,
 		// and consider doubly linked or other list tricks.
 
-		if (!assertNotInList(m_angleBasedEventsHead, event)) {
+		if (!assertNotInList(m_angleBasedEventsHead, event) && !assertNotInList(m_dueEventsHead, event)) {
 			// Use Append to retain some semblance of event ordering in case of
 			// time skew.  Thus on events are always followed by off events.
 			LL_APPEND2(m_angleBasedEventsHead, event, nextToothEvent);
@@ -90,7 +109,8 @@ void TriggerScheduler::schedule(const char *msg, AngleBasedEvent* event, action_
 void TriggerScheduler::cancel(AngleBasedEvent* event) {
 	chibios_rt::CriticalSectionLocker csl;
 
-	LL_DELETE2(m_angleBasedEventsHead, event, nextToothEvent);
+	removeFromList(m_angleBasedEventsHead, event);
+	removeFromList(m_dueEventsHead, event);
 }
 
 void TriggerScheduler::scheduleEventsUntilNextTriggerTooth(float rpm,
@@ -101,59 +121,70 @@ void TriggerScheduler::scheduleEventsUntilNextTriggerTooth(float rpm,
 		return;
 	}
 
-	AngleBasedEvent *current, *tmp, *keephead;
-	AngleBasedEvent *keeptail = nullptr;
-
 	{
 		chibios_rt::CriticalSectionLocker csl;
 
-		keephead = m_angleBasedEventsHead;
-		m_angleBasedEventsHead = nullptr;
-	}
-
-	LL_FOREACH_SAFE2(keephead, current, tmp, nextToothEvent)
-	{
-		if (current->shouldSchedule(currentPhase, nextPhase)) {
-			// time to fire a spark which was scheduled previously
-
-			// Yes this looks like O(n^2), but that's only over the entire engine
-			// cycle.  It's really O(mn + nn) where m = # of teeth and n = # events
-			// fired per cycle.  The number of teeth outweigh the number of events, at
-			// least for 60-2....  So odds are we're only firing an event or two per
-			// tooth, which means the outer loop is really only O(n).  And if we are
-			// firing many events per teeth, then it's likely the events before this
-			// one also fired and thus the call to LL_DELETE2 is closer to O(1).
-			LL_DELETE2(keephead, current, nextToothEvent);
-
-			scheduling_s * sDown = &current->eventScheduling;
-
-#if SPARK_EXTREME_LOGGING
-			efiPrintf("time to invoke [%.1f, %.1f) %d %d",
-				  currentPhase, nextPhase, getRevolutionCounter(), time2print(getTimeNowUs()));
-#endif /* SPARK_EXTREME_LOGGING */
-
-			// In case this event was scheduled by overdwell protection, cancel it so
-			// we can re-schedule at the correct time
-			// [tag:overdwell]
-			engine->scheduler.cancel(sDown);
-
-			scheduleByAngle(
-				sDown,
-				edgeTimestamp,
-				current->getAngleFromNow(currentPhase),
-				current->action
-			);
-		} else {
-			keeptail = current; // Used for fast list concatenation
+		// Move the events due before the next tooth, in order, to the due list.
+		// The queue itself stays in place: the old code detached all of it while
+		// handing events over, and a cancel() from an action run inside that
+		// handover (overdwell protection) walked a null list head.
+		AngleBasedEvent **dueTail = &m_dueEventsHead;
+		while (*dueTail) {
+			dueTail = &(*dueTail)->nextToothEvent;
+		}
+		AngleBasedEvent **link = &m_angleBasedEventsHead;
+		int counter = 0;
+		while (*link) {
+			if (++counter > QUEUE_LENGTH_LIMIT) {
+				firmwareError(ObdCode::CUSTOM_ERR_LOOPED_QUEUE, "Looped queue?");
+				return;
+			}
+			AngleBasedEvent *current = *link;
+			if (current->shouldSchedule(currentPhase, nextPhase)) {
+				*link = current->nextToothEvent;
+				current->nextToothEvent = nullptr;
+				*dueTail = current;
+				dueTail = &current->nextToothEvent;
+			} else {
+				link = &current->nextToothEvent;
+			}
 		}
 	}
 
-	if (keephead) {
-		chibios_rt::CriticalSectionLocker csl;
+	// Hand them over one at a time. Scheduling may run due actions right here
+	// (SingleTimerExecutor), and those may cancel an event still on the due list.
+	while (true) {
+		AngleBasedEvent *current;
+		{
+			chibios_rt::CriticalSectionLocker csl;
 
-		// Put any new entries onto the end of the keep list
-		keeptail->nextToothEvent = m_angleBasedEventsHead;
-		m_angleBasedEventsHead = keephead;
+			current = m_dueEventsHead;
+			if (!current) {
+				break;
+			}
+			m_dueEventsHead = current->nextToothEvent;
+			current->nextToothEvent = nullptr;
+		}
+
+		// time to fire a spark which was scheduled previously
+		scheduling_s * sDown = &current->eventScheduling;
+
+#if SPARK_EXTREME_LOGGING
+		efiPrintf("time to invoke [%.1f, %.1f) %d %d",
+			  currentPhase, nextPhase, getRevolutionCounter(), time2print(getTimeNowUs()));
+#endif /* SPARK_EXTREME_LOGGING */
+
+		// In case this event was scheduled by overdwell protection, cancel it so
+		// we can re-schedule at the correct time
+		// [tag:overdwell]
+		engine->scheduler.cancel(sDown);
+
+		scheduleByAngle(
+			sDown,
+			edgeTimestamp,
+			current->getAngleFromNow(currentPhase),
+			current->action
+		);
 	}
 }
 

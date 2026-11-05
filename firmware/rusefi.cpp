@@ -245,6 +245,10 @@ void runRusEfi() {
 	// persist zeros to every storage backend.
 	loadExtraPages();
 
+#if EFI_PROD_CODE
+	errorHandlerCheckLastBoot();
+#endif
+
 #if EFI_TUNER_STUDIO
 	startTunerStudioConnectivity();
 #endif /* EFI_TUNER_STUDIO */

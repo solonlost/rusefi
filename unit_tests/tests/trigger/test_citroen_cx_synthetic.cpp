@@ -42,6 +42,10 @@ struct CxEdge {
 
 struct CxSimConfig {
 	float rpm = 180;
+	// above zero: rpm rises linearly from rpm to rpmEnd over the recording
+	float rpmEnd = 0;
+	// not empty: rpm against crank degrees after startAngle, linear in between
+	std::vector<std::pair<double, float>> rpmProfile;
 	// speed ripple from compression, twice per crank revolution
 	float ripple = 0.2f;
 	// flywheel tooth, in ring teeth after ring tooth 144
@@ -125,9 +129,21 @@ std::vector<CxEdge> makeCxEdges(const CxSimConfig& c) {
 	});
 
 	// angle -> time, compression ripple twice per revolution
-	const double degPerUs = c.rpm * 360.0 / 60e6;
 	auto speed = [&](double angle) {
-		return degPerUs * (1 + c.ripple * std::sin(2 * angle * CX_PI / 180));
+		double rpm = c.rpm;
+		if (!c.rpmProfile.empty()) {
+			double x = angle - from;
+			const auto& p = c.rpmProfile;
+			rpm = x <= p.front().first ? p.front().second : p.back().second;
+			for (size_t i = 1; i < p.size(); i++) {
+				if (x >= p[i - 1].first && x < p[i].first) {
+					rpm = p[i - 1].second + (p[i].second - p[i - 1].second) * (x - p[i - 1].first) / (p[i].first - p[i - 1].first);
+				}
+			}
+		} else if (c.rpmEnd > 0) {
+			rpm += (c.rpmEnd - c.rpm) * std::clamp((angle - from) / (to - from), 0.0, 1.0);
+		}
+		return rpm * 360.0 / 60e6 * (1 + c.ripple * std::sin(2 * angle * CX_PI / 180));
 	};
 	const double step = 0.05;
 	double t = 0;
@@ -1180,4 +1196,151 @@ TEST(citroenCxSynthetic, m1KeyOnCamGlitchIgnoredEngine) {
 	rpm.expectSane();
 	EXPECT_TRUE(engine->triggerCentral.triggerState.hasSynchronizedPhase());
 	EXPECT_EQ(0, engine->triggerCentral.cxCountCorrections);
+}
+
+
+// ---- 2026-10-30: ECU reboots at every catch, stud next to a ring tooth edge ----
+
+// One stud pulse about half a tooth off (noise, or an edge drifting into the
+// middle of a ring gap): which ring tooth it goes with is a guess, so on its
+// own it must not move the count. It used to be applied at once as a one or
+// two tooth correction, and taken back a revolution later.
+TEST(citroenCxSynthetic, p1AmbiguousStudDoesNotMoveCount) {
+	for (double shift : { 0.55, -0.55, 0.62, 1.6 }) {
+		CxSimConfig c;
+		c.cycles = 6;
+		// the stud of revolution 6, after the frame has settled
+		double stud = (6 * CX_TOOTH_COUNT - 1 + c.flywheelPhase) * CX_S;
+		c.studOffFrom = stud - 0.5;
+		c.studOffUntil = stud + 0.5;
+		c.extraFlywheel = { stud + shift * CX_S };
+		auto run = runCxDecoder(CX_P1, makeCxEdges(c), 0, 0, c.camAngle);
+
+		expectContinuous(run);
+		EXPECT_GT(run.checked, 4 * CX_CYCLE_TEETH);
+		EXPECT_EQ(0, run.mismatches) << "shift " << shift;
+		EXPECT_EQ(0u, getCitroenCxTriggerState().countCorrectionCounter) << "shift " << shift;
+	}
+}
+
+namespace {
+
+// The car tune of 2026-10-30 (CurrentTune.msq): wasted spark two-wire,
+// sequential, fixed 10 degrees, 2.5 ms dwell, MAP averaging, trigger angle 441,
+// no stored cam angle (705.4 default)
+void setUpCxCarTune(EngineTestHelper& eth) {
+	setUpCxEngine(eth, CX_P1, 0);
+	engineConfiguration->ignitionMode = IM_WASTED_SPARK;
+	engineConfiguration->twoWireBatchIgnition = true;
+	engineConfiguration->timingMode = TM_FIXED;
+	engineConfiguration->fixedModeTiming = 10;
+	engineConfiguration->crankingTimingAngle = 10;
+	engineConfiguration->isMapAveragingEnabled = true;
+	engineConfiguration->globalTriggerAngleOffset = 441;
+	setArrayValues(config->sparkDwellValues, 2.5f);
+}
+
+// Hardware order: when a scheduler action and a trigger edge fall due together
+// the trigger handler (EXTI handoff, priority 3) runs first: TIM5 (priority 4)
+// cannot preempt it, and SingleTimerExecutor runs the due action from inside
+// the first schedule() call the handler makes. Actions due less than
+// isrWindowUs before an edge are left pending into that edge.
+template<typename F>
+void feedCxEngineIsrOrder(EngineTestHelper& eth, const std::vector<CxEdge>& edges, int isrWindowUs, F onEdge) {
+	engine->scheduler.executeDueOnSchedule = true;
+	int nextFastCallbackUs = 0;
+	int lastUs = 0;
+	for (const auto& e : edges) {
+		int nowUs = 1'000'000 + (int)e.timeUs;
+		while (nextFastCallbackUs <= nowUs - isrWindowUs) {
+			eth.setTimeAndInvokeEventsUs(std::max(nextFastCallbackUs, 1'000'000));
+			engine->periodicFastCallback();
+			nextFastCallbackUs = std::max(nextFastCallbackUs, 1'000'000) + 5'000;
+		}
+		lastUs = std::max(lastUs, nowUs - isrWindowUs);
+		eth.setTimeAndInvokeEventsUs(lastUs);
+		lastUs = std::max(lastUs, nowUs);
+		setTimeNowUs(lastUs);
+		efitick_t now = getTimeNowNt();
+		switch (e.kind) {
+		case CxEdgeKind::RingRise:
+		case CxEdgeKind::RingFall:
+			hwHandleShaftSignal(0, e.kind == CxEdgeKind::RingRise, now);
+			break;
+		case CxEdgeKind::FlywheelRise:
+		case CxEdgeKind::FlywheelFall:
+			hwHandleShaftSignal(1, e.kind == CxEdgeKind::FlywheelRise, now);
+			break;
+		case CxEdgeKind::CamRise:
+		case CxEdgeKind::CamFall:
+			hwHandleVvtCamSignal(e.kind == CxEdgeKind::CamRise, now, 0);
+			break;
+		}
+		engine->rpmCalculator.onSlowCallback();
+		onEdge(e);
+	}
+	engine->scheduler.executeDueOnSchedule = false;
+}
+
+} // namespace
+
+// The car on 2026-10-30: stud just before, on and just after a ring tooth
+// edge, jitter swapping the order every few revolutions, accelerating from
+// cranking to 1100 rpm with RPM updated once per 720 degrees, the car tune,
+// and the production scheduler order. The decoder must not correct the count
+// and the engine must keep phase, RPM and sparks.
+TEST(citroenCxSynthetic, p1StudOnRingEdgeAcceleratingCarTune) {
+	for (float phase : { -0.03f, 0.0f, 0.03f, 0.15f, 0.97f, 1.0f, 1.03f }) {
+		EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+		setUpCxCarTune(eth);
+
+		CxSimConfig c;
+		c.rpm = 150;
+		c.rpmEnd = 1100;
+		c.ripple = 0.15f;
+		c.cycles = 30;
+		c.camAngle = 695;
+		c.flywheelPhase = phase;
+		c.flywheelJitterTeeth = 0.05f;
+		CxSparkWatch sparks{ 720.0 * 20 };
+		feedCxEngineIsrOrder(eth, makeCxEdges(c), 50, [&](const CxEdge& e) {
+			sparks.sample(e);
+		});
+
+		const auto& cx = getCitroenCxTriggerState();
+		EXPECT_FALSE(hasFirmwareError()) << "phase " << phase;
+		EXPECT_EQ(0u, cx.countCorrectionCounter) << "phase " << phase;
+		EXPECT_EQ(0u, cx.camReanchorCounter) << "phase " << phase;
+		EXPECT_TRUE(engine->triggerCentral.triggerState.hasSynchronizedPhase()) << "phase " << phase;
+		EXPECT_NEAR(1068, Sensor::getOrZero(SensorType::Rpm), 60) << "phase " << phase;
+		EXPECT_GT(sparks.sparksSince(), 30u) << "phase " << phase;
+		EXPECT_FALSE(engine->engineState.warnings.isWarningNow(ObdCode::CUSTOM_OUT_OF_ORDER_COIL)) << "phase " << phase;
+	}
+}
+
+// The catch itself: 170 rpm cranking, then 450 rpm within about a revolution
+// and 900 within another, strong firing ripple. RPM lags a whole cycle here
+// (once per 720 degrees), so dwell starts late and comes out short
+// (dwellUnderChargeCounter, as on the car).
+TEST(citroenCxSynthetic, p1CatchCarTune) {
+	for (float ripple : { 0.2f, 0.35f }) {
+		EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+		setUpCxCarTune(eth);
+
+		CxSimConfig c;
+		c.rpm = 170;
+		c.rpmProfile = { { 0, 170 }, { 2160, 170 }, { 2160 + 400, 450 }, { 2160 + 900, 900 }, { 2160 + 1600, 980 } };
+		c.ripple = ripple;
+		c.cycles = 8;
+		c.camAngle = 695;
+		c.flywheelPhase = 0.15f;
+		c.flywheelJitterTeeth = 0.05f;
+		feedCxEngineIsrOrder(eth, makeCxEdges(c), 50, [](const CxEdge&) {});
+
+		EXPECT_FALSE(hasFirmwareError()) << "ripple " << ripple;
+		EXPECT_EQ(0u, getCitroenCxTriggerState().countCorrectionCounter) << "ripple " << ripple;
+		EXPECT_TRUE(engine->triggerCentral.triggerState.hasSynchronizedPhase());
+		EXPECT_GT(Sensor::getOrZero(SensorType::Rpm), 850);
+		EXPECT_GT(engine->engineState.dwellUnderChargeCounter, 5) << "RPM lag no longer shortens dwell: update this test";
+	}
 }

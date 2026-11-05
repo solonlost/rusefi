@@ -227,8 +227,12 @@ static void handleSecondarySync145P1(CitroenCxTriggerState& s, efitick_t timesta
 	// observation by a fraction of a tooth (the old unconditional re-park turned
 	// that into a one-tooth error and a second index 0). A count error moves it
 	// by whole teeth.
-	int countAhead = roundToInt(observed - s.flywheelPhase);
+	float error = observed - s.flywheelPhase;
+	int countAhead = roundToInt(error);
 	s.lastSyncErrorTeeth = countAhead;
+	bool ambiguous = std::abs(error - countAhead) > CX_P1_AMBIGUOUS_STUD_TEETH;
+	bool confirmsSuspect = s.suspectFlywheelCorrection != 0
+			&& std::abs(countAhead - s.suspectFlywheelCorrection) <= 1;
 	if (countAhead == 0) {
 		s.suspectFlywheelCorrection = 0;
 		if (s.flywheelSettleCount < CX_P1_FLYWHEEL_SETTLE_TEETH) {
@@ -251,12 +255,12 @@ static void handleSecondarySync145P1(CitroenCxTriggerState& s, efitick_t timesta
 			// Follow slow drift of the relative sensor delays with rpm
 			s.flywheelPhase += 0.25f * (observed - s.flywheelPhase);
 		}
-	} else if (std::abs(countAhead) <= CX_P1_MAX_IMMEDIATE_CORRECTION
-			|| std::abs(countAhead - s.suspectFlywheelCorrection) <= 1) {
+	} else if ((!ambiguous && std::abs(countAhead) <= CX_P1_MAX_IMMEDIATE_CORRECTION) || confirmsSuspect) {
 		correctCount(s, -countAhead);
 		s.suspectFlywheelCorrection = 0;
 	} else {
-		// One pulse of noise on the flywheel input must not move timing
+		// One pulse of noise on the flywheel input, or one landing about half a
+		// tooth off, must not move timing
 		s.suspectFlywheelCorrection = countAhead;
 		return;
 	}
