@@ -96,7 +96,8 @@ static void describeLastIgnition() {
 		}
 	}
 	const char* what = count > 1 ? "coils" : "coil";
-	const char* state = crumb.On ? "on" : "off";
+	const char* state = crumb.On == IGNITION_BREADCRUMB_ON ? "on"
+		: crumb.On == IGNITION_BREADCRUMB_ON_SKIPPED ? "on skipped (dwell bailed)" : "off";
 	if (lastBootError.Cookie != ErrorCookie::None) {
 		// both getTimeNowLowerNt(): 32-bit, wraps after 18 minutes
 		uint32_t beforeUs = NT2US(lastBootError.FaultTimeNt - crumb.TimeNt);

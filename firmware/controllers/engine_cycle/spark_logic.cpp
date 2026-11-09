@@ -216,6 +216,10 @@ void fireSparkAndPrepareNextSchedule(IgnitionEvent *event) {
 	}
 #endif
 
+#if EFI_IGNITION_BREADCRUMB
+	recordIgnitionBreadcrumb(event->coilMask, IGNITION_BREADCRUMB_OFF);
+#endif // EFI_IGNITION_BREADCRUMB
+
 	for (int i = 0; i< MAX_OUTPUTS_FOR_IGNITION;i++) {
 		IgnitionOutputPin *output = event->outputs[i];
 
@@ -225,10 +229,6 @@ void fireSparkAndPrepareNextSchedule(IgnitionEvent *event) {
 	}
 
 	efitick_t nowNt = getTimeNowNt();
-
-#if EFI_IGNITION_BREADCRUMB
-	recordIgnitionBreadcrumb(event->coilMask, /*on*/false, nowNt);
-#endif // EFI_IGNITION_BREADCRUMB
 
 #if EFI_TOOTH_LOGGER
 	LogTriggerCoilState(nowNt, event->coilIndex, false);
@@ -341,6 +341,10 @@ void turnSparkPinHighStartCharging(IgnitionEvent *event) {
 
 	event->actualDwellTimer.reset(nowNt);
 
+#if EFI_IGNITION_BREADCRUMB
+	recordIgnitionBreadcrumb(event->coilMask, IGNITION_BREADCRUMB_ON);
+#endif // EFI_IGNITION_BREADCRUMB
+
   bool skippedDwellDueToTriggerNoised = false;
 	for (int i = 0; i< MAX_OUTPUTS_FOR_IGNITION;i++) {
 		IgnitionOutputPin *output = event->outputs[i];
@@ -358,11 +362,13 @@ void turnSparkPinHighStartCharging(IgnitionEvent *event) {
 #endif
 
 
-  if (!skippedDwellDueToTriggerNoised) {
-
 #if EFI_IGNITION_BREADCRUMB
-	recordIgnitionBreadcrumb(event->coilMask, /*on*/true, nowNt);
+  if (skippedDwellDueToTriggerNoised) {
+	ignitionBreadcrumb.On = IGNITION_BREADCRUMB_ON_SKIPPED;
+  }
 #endif // EFI_IGNITION_BREADCRUMB
+
+  if (!skippedDwellDueToTriggerNoised) {
 
 #if EFI_UNIT_TEST
   	if (engine->onIgnitionEvent) {

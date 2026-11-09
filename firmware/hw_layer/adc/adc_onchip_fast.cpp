@@ -304,9 +304,11 @@ void AdcDevice::startConversionI()
 		if (++fastAdcNotReadyTicks >= FAST_ADC_STUCK_TICKS) {
 			// a failed attempt waits another FAST_ADC_STUCK_TICKS
 			fastAdcNotReadyTicks = 0;
+			// Stop only: the stop may power the ADC down and up (CR2), and
+			// SWSTART right after ADON would fall in its power-up time. The next
+			// tick finds ADC_READY and starts it as after any finished conversion.
 			if (tryStopStuckConversionI(adcp)) {
 				engine->outputChannels.fastAdcRestartCount++;
-				adcStartConversionI(adcp, hwConfig, (adcsample_t *)samples, depth);
 			}
 		}
 	}

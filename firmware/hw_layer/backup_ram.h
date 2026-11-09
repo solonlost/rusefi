@@ -61,12 +61,21 @@ BackupSramData* getBackupSram();
 // SRAM: survives a reset, the cookie tells it from power-up garbage.
 struct IgnitionBreadcrumb {
 	uint32_t Cookie;
-	// getTimeNowLowerNt() when the coils were switched
+	// getTimeNowLowerNt() just before the coil pins were driven
 	uint32_t TimeNt;
 	// bit n: enginePins.coils[n], "Coil n+1"
 	uint16_t Coils;
-	// 1: dwell start (coils on), 0: spark (coils off)
+	// IgnitionBreadcrumbState
 	uint8_t On;
+};
+
+enum IgnitionBreadcrumbState : uint8_t {
+	// spark: coils switched off
+	IGNITION_BREADCRUMB_OFF = 0,
+	// dwell start: coils switched on
+	IGNITION_BREADCRUMB_ON = 1,
+	// dwell start recorded, then skipped (spark already fired, see sparkOutOfOrder)
+	IGNITION_BREADCRUMB_ON_SKIPPED = 2,
 };
 
 #define IGNITION_BREADCRUMB_COOKIE 0x1c01b007
@@ -75,12 +84,15 @@ struct IgnitionBreadcrumb {
 #if EFI_PROD_CODE && EFI_BACKUP_SRAM && !defined(AT32F4XX)
 #define EFI_IGNITION_BREADCRUMB TRUE
 
+#include "efitime.h"
+
 extern IgnitionBreadcrumb ignitionBreadcrumb;
 
-static inline void recordIgnitionBreadcrumb(uint16_t coils, bool on, efitick_t nowNt) {
-	ignitionBreadcrumb.TimeNt = (uint32_t)nowNt;
+// Before the pins are driven, so that a reset at the edge itself reports this event
+static inline void recordIgnitionBreadcrumb(uint16_t coils, IgnitionBreadcrumbState state) {
+	ignitionBreadcrumb.TimeNt = getTimeNowLowerNt();
 	ignitionBreadcrumb.Coils = coils;
-	ignitionBreadcrumb.On = on;
+	ignitionBreadcrumb.On = state;
 	ignitionBreadcrumb.Cookie = IGNITION_BREADCRUMB_COOKIE;
 }
 #else
