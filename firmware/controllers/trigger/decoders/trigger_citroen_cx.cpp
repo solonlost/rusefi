@@ -184,7 +184,15 @@ static void handlePrimaryRise145(CitroenCxTriggerState& s, efitick_t timestamp) 
 	s.emitCount = steps;
 	for (int i = 1; i <= steps; i++) {
 		if ((s.toothIndex + i) % CX_TOOTH_COUNT == 0) {
-			s.prevRevolutionStart = s.lastRevolutionStart;
+			// Before a second revolution start, estimate the first from the tooth
+			// period: a 145P1 parity flip restarts the RPM period there
+			// (onCitroenCxCamPulse), also when it comes in the first revolution
+			// (phase from a pre-sync cam edge, flipped by the first cam pulse)
+			if (s.lastRevolutionStart != 0) {
+				s.prevRevolutionStart = s.lastRevolutionStart;
+			} else if (s.lastToothPeriod != 0) {
+				s.prevRevolutionStart = timestamp - (efitick_t)CX_TOOTH_COUNT * s.lastToothPeriod;
+			}
 			s.lastRevolutionStart = timestamp;
 		}
 	}
@@ -233,6 +241,7 @@ static void handleSecondarySync145P1(CitroenCxTriggerState& s, efitick_t timesta
 		s.syncSource = CxSyncSource::FlywheelPlusOne;
 		anchor(s, revolution == 0 ? CX_CYCLE_TEETH - 1 : CX_TOOTH_COUNT - 1);
 		s.phaseSynced = revolution >= 0;
+		s.phaseFromPreSyncCam = s.phaseSynced;
 		s.flywheelPhaseValid = sinceRise >= 0;
 		s.flywheelPhase = s.flywheelPhaseValid ? sinceRise : 0;
 		// The cam gets CX_P1_CAM_MISSING_TEETH from crank sync before it counts
@@ -427,7 +436,10 @@ static bool handleCamSync145P1(CitroenCxTriggerState& s, efitick_t timestamp) {
 	int camPosition = effectivePosition(s);
 	float expected = expectedCamTeeth(s);
 	bool flip = false;
-	if (!s.phaseSynced) {
+	// Phase resting on one cam edge seen before the first stud is provisional:
+	// the first cam pulse after sync decides, as when there is no phase yet,
+	// instead of taking two pulses in a row to flip it
+	if (!s.phaseSynced || s.phaseFromPreSyncCam) {
 		int d = signedToothDistance(camPosition, roundToInt(expected));
 		if (std::abs(d) <= CX_P1_CAM_EXPECTED_WINDOW_TEETH) {
 			flip = false;
@@ -444,6 +456,7 @@ static bool handleCamSync145P1(CitroenCxTriggerState& s, efitick_t timestamp) {
 			return false;
 		}
 		s.phaseSynced = true;
+		s.phaseFromPreSyncCam = false;
 		s.wrongParityStreak = 0;
 		s.camCandidate = -1;
 		if (flip) {

@@ -150,6 +150,8 @@ typedef struct {
     uint32_t FaultType;
     uint32_t FaultAddress;
     uint32_t Csfr;
+    // getTimeNowLowerNt() at the fault, panic or firmware error
+    uint32_t FaultTimeNt;
     uint32_t sp;
     uint32_t stack[ERROR_STACK_DEPTH];
 } backupErrorState;

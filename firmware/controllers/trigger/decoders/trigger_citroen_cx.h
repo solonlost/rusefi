@@ -83,6 +83,9 @@ static constexpr float CX_P1_CAM_REANCHOR_TEETH = 0.75f;
 struct CitroenCxTriggerState {
 	bool crankSynced = false;
 	bool phaseSynced = false;
+	// 145P1: phase so far only from a cam edge before the first stud, see
+	// handleCamSync145P1
+	bool phaseFromPreSyncCam = false;
 
 	// Most recently emitted ring tooth in the 720-degree cycle, 0..289.
 	// toothIndex and revolution are views of it.

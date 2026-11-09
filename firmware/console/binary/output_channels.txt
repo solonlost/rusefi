@@ -446,6 +446,8 @@ float mapFast
 
 	int16_t hp
 	int16_t torque
+	! in the alignment gap after torque: no other channel moves
+	uint8_t fastAdcRestartCount;ECU: Fast ADC restarts;"", 1, 0, 0, 255, 0
   float throttlePressureRatio
   float throttleEffectiveAreaOpening
 

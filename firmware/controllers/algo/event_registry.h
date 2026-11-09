@@ -90,6 +90,8 @@ public:
 	int cylinderIndex = 0;
 	// previously known as cylinderNumber
 	int8_t coilIndex = 0;
+	// outputs as bits of enginePins.coils, for the crash report's last ignition event
+	uint16_t coilMask = 0;
 	char *name = nullptr;
 	IgnitionOutputPin *getOutputForLoggins();
 };

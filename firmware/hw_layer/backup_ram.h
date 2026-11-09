@@ -55,4 +55,34 @@ struct BackupSramData {
 };
 
 BackupSramData* getBackupSram();
+
+// The last coil switch before a reset, for the boot report. Written where the
+// coil pins are driven (spark_logic.cpp) with plain stores only. In backup
+// SRAM: survives a reset, the cookie tells it from power-up garbage.
+struct IgnitionBreadcrumb {
+	uint32_t Cookie;
+	// getTimeNowLowerNt() when the coils were switched
+	uint32_t TimeNt;
+	// bit n: enginePins.coils[n], "Coil n+1"
+	uint16_t Coils;
+	// 1: dwell start (coils on), 0: spark (coils off)
+	uint8_t On;
+};
+
+#define IGNITION_BREADCRUMB_COOKIE 0x1c01b007
 #endif // EFI_PROD_CODE
+
+#if EFI_PROD_CODE && EFI_BACKUP_SRAM && !defined(AT32F4XX)
+#define EFI_IGNITION_BREADCRUMB TRUE
+
+extern IgnitionBreadcrumb ignitionBreadcrumb;
+
+static inline void recordIgnitionBreadcrumb(uint16_t coils, bool on, efitick_t nowNt) {
+	ignitionBreadcrumb.TimeNt = (uint32_t)nowNt;
+	ignitionBreadcrumb.Coils = coils;
+	ignitionBreadcrumb.On = on;
+	ignitionBreadcrumb.Cookie = IGNITION_BREADCRUMB_COOKIE;
+}
+#else
+#define EFI_IGNITION_BREADCRUMB FALSE
+#endif

@@ -1472,3 +1472,85 @@ TEST(citroenCxSynthetic, p1PreSyncGlitchAtRightDistanceIgnored) {
 	EXPECT_GE(run.phaseAtAngle, firstCamAngleFrom(edges, 0));
 	EXPECT_EQ(0, run.mismatches);
 }
+
+// ---- 2026-11-10: phase from a pre-sync cam edge is provisional ----
+
+// A stray edge 72 teeth before the mid-cycle stud passes the pre-sync check for
+// the cycle-start stud (stored cam 540: 72 teeth before it): phase 360 degrees
+// wrong. The first real cam pulse after sync decides, and flips it; it used to
+// take two pulses in a row.
+TEST(citroenCxSynthetic, p1PreSyncStrayCycleStartWindowFlipsAtFirstCam) {
+	CxSimConfig c;
+	c.startAngle = 100;
+	c.extraCam = { 180 };
+	c.cycles = 4;
+	auto edges = makeCxEdges(c);
+	auto run = runCxDecoder(CX_P1, edges, 0, 545, c.camAngle);
+	expectContinuous(run);
+	EXPECT_NEAR(358.8, run.syncAtAngle, 2);
+	EXPECT_EQ(run.syncAtAngle, run.phaseAtAngle) << "provisional phase at the stud";
+	EXPECT_EQ(1u, run.flipsAt.size());
+	EXPECT_GT(run.checked, 2 * CX_CYCLE_TEETH);
+	EXPECT_EQ(0, run.mismatches) << "still wrong after the first real cam pulse";
+}
+
+// Same in the other window: mid-cycle stud and the real cam of the first cycle
+// missed, a stray edge 217 teeth before the cycle-start stud, which is where a
+// cam at 540 sits before a mid-cycle stud
+TEST(citroenCxSynthetic, p1PreSyncStrayMidCycleWindowFlipsAtFirstCam) {
+	CxSimConfig c;
+	c.startAngle = 100;
+	c.extraCam = { 180 };
+	c.studOffFrom = 350;
+	c.studOffUntil = 370;
+	c.camOffFrom = 500;
+	c.camOffUntil = 600;
+	c.cycles = 4;
+	auto edges = makeCxEdges(c);
+	auto run = runCxDecoder(CX_P1, edges, 0, 1265, c.camAngle);
+	expectContinuous(run);
+	EXPECT_NEAR(718.8, run.syncAtAngle, 2);
+	EXPECT_EQ(run.syncAtAngle, run.phaseAtAngle);
+	EXPECT_EQ(1u, run.flipsAt.size());
+	EXPECT_GT(run.checked, CX_CYCLE_TEETH);
+	EXPECT_EQ(0, run.mismatches);
+}
+
+// The flip at the first cam pulse on the engine: RPM and index 0 stay right
+// (onCitroenCxCamPulse restarts the RPM period at the previous revolution start)
+TEST(citroenCxSynthetic, p1PreSyncStrayFlipEngine) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+	setUpCxEngine(eth, CX_P1);
+
+	CxSimConfig c;
+	c.startAngle = 100;
+	c.extraCam = { 180 };
+	c.cycles = 6;
+	CxRpmWatch rpm{ 180 };
+	feedCxEngine(eth, makeCxEdges(c), [&](const CxEdge&) {
+		rpm.sample();
+	});
+
+	rpm.expectSane();
+	EXPECT_TRUE(engine->triggerCentral.triggerState.hasSynchronizedPhase());
+	EXPECT_NEAR(540, getCitroenCxTriggerState().lastCamAngle, 2 * CX_S);
+	EXPECT_FALSE(getCitroenCxTriggerState().phaseFromPreSyncCam);
+}
+
+// Crash report: the coils an ignition event drives, as written to the breadcrumb.
+// Car tune, wasted spark two-wire, firing order 1-3-4-2: 1+4 and 3+2.
+TEST(citroenCxSynthetic, ignitionEventCoilMask) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+	setUpCxCarTune(eth);
+
+	CxSimConfig c;
+	c.rpm = 300;
+	c.cycles = 4;
+	feedCxEngine(eth, makeCxEdges(c), [](const CxEdge&) {});
+
+	ASSERT_TRUE(engine->ignitionEvents.isReady);
+	EXPECT_EQ(0b1001, engine->ignitionEvents.elements[0].coilMask);
+	EXPECT_EQ(0b0110, engine->ignitionEvents.elements[1].coilMask);
+	EXPECT_EQ(0b1001, engine->ignitionEvents.elements[2].coilMask);
+	EXPECT_EQ(0b0110, engine->ignitionEvents.elements[3].coilMask);
+}

@@ -13,6 +13,7 @@
 #include "event_queue.h"
 
 #include "knock_logic.h"
+#include "backup_ram.h"
 
 #if EFI_ENGINE_CONTROL
 
@@ -152,6 +153,8 @@ static void prepareCylinderIgnitionSchedule(angle_t dwellAngleDuration, floatms_
 	assertPinAssigned(output);
 
 	event->outputs[1] = secondOutput;
+	event->coilMask = (1 << (output - enginePins.coils))
+		| (secondOutput ? 1 << (secondOutput - enginePins.coils) : 0);
 
 
 	angle_t dwellStartAngle = sparkAngle - dwellAngleDuration;
@@ -222,6 +225,10 @@ void fireSparkAndPrepareNextSchedule(IgnitionEvent *event) {
 	}
 
 	efitick_t nowNt = getTimeNowNt();
+
+#if EFI_IGNITION_BREADCRUMB
+	recordIgnitionBreadcrumb(event->coilMask, /*on*/false, nowNt);
+#endif // EFI_IGNITION_BREADCRUMB
 
 #if EFI_TOOTH_LOGGER
 	LogTriggerCoilState(nowNt, event->coilIndex, false);
@@ -352,6 +359,10 @@ void turnSparkPinHighStartCharging(IgnitionEvent *event) {
 
 
   if (!skippedDwellDueToTriggerNoised) {
+
+#if EFI_IGNITION_BREADCRUMB
+	recordIgnitionBreadcrumb(event->coilMask, /*on*/true, nowNt);
+#endif // EFI_IGNITION_BREADCRUMB
 
 #if EFI_UNIT_TEST
   	if (engine->onIgnitionEvent) {

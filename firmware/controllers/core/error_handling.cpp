@@ -76,6 +76,39 @@ static bool lastBootWatchdogReset = false;
 static uint32_t bootCount = 0;
 #endif // EFI_BACKUP_SRAM
 
+#if EFI_IGNITION_BREADCRUMB
+// "coils 1+4 off, 180 us before the fault", empty if the last boot switched no coil
+static char lastIgnitionText[64] = "";
+
+static void describeLastIgnition() {
+	const IgnitionBreadcrumb& crumb = ignitionBreadcrumb;
+	if (crumb.Cookie != IGNITION_BREADCRUMB_COOKIE) {
+		lastIgnitionText[0] = 0;
+		return;
+	}
+	char coils[40] = "";
+	size_t len = 0;
+	int count = 0;
+	for (int i = 0; i < 16 && len < sizeof(coils) - 4; i++) {
+		if (crumb.Coils & (1 << i)) {
+			len += chsnprintf(coils + len, sizeof(coils) - len, count ? "+%d" : "%d", i + 1);
+			count++;
+		}
+	}
+	const char* what = count > 1 ? "coils" : "coil";
+	const char* state = crumb.On ? "on" : "off";
+	if (lastBootError.Cookie != ErrorCookie::None) {
+		// both getTimeNowLowerNt(): 32-bit, wraps after 18 minutes
+		uint32_t beforeUs = NT2US(lastBootError.FaultTimeNt - crumb.TimeNt);
+		chsnprintf(lastIgnitionText, sizeof(lastIgnitionText), "%s %s %s, %lu us before the fault",
+			what, coils, state, beforeUs);
+	} else {
+		chsnprintf(lastIgnitionText, sizeof(lastIgnitionText), "%s %s %s, time of reset unknown",
+			what, coils, state);
+	}
+}
+#endif // EFI_IGNITION_BREADCRUMB
+
 void errorHandlerInit() {
 #if EFI_BACKUP_SRAM
 	/* copy error state from backup RAM and clear it in backup RAM.
@@ -110,10 +143,29 @@ void errorHandlerInit() {
 	lastBootWatchdogReset = (cause == Reset_Cause_IWatchdog) || (cause == Reset_Cause_WWatchdog);
 #endif // EFI_PROD_CODE
 
+#if EFI_IGNITION_BREADCRUMB
+	describeLastIgnition();
+	// this boot writes its own
+	ignitionBreadcrumb.Cookie = 0;
+#endif // EFI_IGNITION_BREADCRUMB
+
 	// see https://wiki.rusefi.com/Resilience
 	addConsoleAction("chibi_fault", [](){ chDbgCheck(0); } );
 	addConsoleAction("soft_fault", [](){ firmwareError(ObdCode::RUNTIME_CRITICAL_TEST_ERROR, "firmwareError: %d", getRusEfiVersion()); });
 	addConsoleAction("hard_fault", [](){ causeHardFault(); } );
+}
+
+// For the warning texts: "" when there is no ignition event to report
+[[maybe_unused]] static const char* lastIgnition() {
+#if EFI_IGNITION_BREADCRUMB
+	return lastIgnitionText;
+#else
+	return "";
+#endif
+}
+
+[[maybe_unused]] static const char* lastIgnitionSeparator() {
+	return lastIgnition()[0] ? "; last ignition: " : "";
 }
 
 void errorHandlerCheckLastBoot() {
@@ -133,19 +185,20 @@ void errorHandlerReportLastBoot() {
 	// without stopping fuel and spark the way criticalError does
 	switch (err->Cookie) {
 	case ErrorCookie::HardFault:
-		warningTsReport(ObdCode::OBD_PCM_Processor_Fault, "Last boot crashed: hard fault type %lx CFSR %lx PC %lx",
-			err->FaultType, err->Csfr, err->FaultCtx.pc);
+		warningTsReport(ObdCode::OBD_PCM_Processor_Fault, "Last boot crashed: hard fault type %lx CFSR %lx PC %lx%s%s",
+			err->FaultType, err->Csfr, err->FaultCtx.pc, lastIgnitionSeparator(), lastIgnition());
 		break;
 	case ErrorCookie::ChibiOsPanic:
-		warningTsReport(ObdCode::OBD_PCM_Processor_Fault, "Last boot crashed: ChibiOS panic %s %s:%d",
-			err->msg, err->file, err->line);
+		warningTsReport(ObdCode::OBD_PCM_Processor_Fault, "Last boot crashed: ChibiOS panic %s %s:%d%s%s",
+			err->msg, err->file, err->line, lastIgnitionSeparator(), lastIgnition());
 		break;
 	case ErrorCookie::FirmwareError:
 		warningTsReport(ObdCode::OBD_PCM_Processor_Fault, "Last boot: %s", err->msg);
 		break;
 	default:
 		if (lastBootWatchdogReset) {
-			warningTsReport(ObdCode::OBD_PCM_Processor_Fault, "Last boot ended in a watchdog reset");
+			warningTsReport(ObdCode::OBD_PCM_Processor_Fault, "Last boot ended in a watchdog reset%s%s",
+				lastIgnitionSeparator(), lastIgnition());
 		}
 		break;
 	}
@@ -252,8 +305,16 @@ do {																\
 	for (size_t i = 0; i < ERROR_STACK_DEPTH; i++) {				\
 	  uint32_t cur = err->stack[i]; \
 	  if (cur != 0) { \
-		  PRINT(" 0x%08lx: 0x%08lx", err->sp - i * 4, cur);	\
+		  /* errorHandlerSaveStack copies upward from SP */ \
+		  PRINT(" 0x%08lx: 0x%08lx", err->sp + i * 4, cur);	\
 		} \
+	}																\
+} while(0)
+
+#define printLastIgnition()											\
+do {																\
+	if (lastIgnition()[0]) {										\
+		PRINT("Last ignition event before the reset: %s", lastIgnition());	\
 	}																\
 } while(0)
 
@@ -270,6 +331,7 @@ void errorHandlerShowBootReasonAndErrors() {
 	ErrorCookie cookie = err->Cookie;
 
 	printErrorState();
+	printLastIgnition();
 	if (cookie != ErrorCookie::None) {
 		printErrorStack();
 	}
@@ -346,6 +408,7 @@ void errorHandlerWriteReportFile(FIL *fd) {
 			printWdResetCounter();
 #if EFI_BACKUP_SRAM
 			printErrorState();
+			printLastIgnition();
 			if (cookie != ErrorCookie::None) {
 				printErrorStack();
 			}
@@ -447,6 +510,7 @@ void logHardFault(uint32_t type, uintptr_t faultAddress, void* sp, port_extctx* 
 		err->FaultAddress = faultAddress;
 		err->Csfr = csfr;
 		memcpy(&err->FaultCtx, ctx, sizeof(port_extctx));
+		err->FaultTimeNt = getTimeNowLowerNt();
 		err->Cookie = ErrorCookie::HardFault;
 		// copy stack last as it can be corrupted and cause another exeption
 		errorHandlerSaveStack(err, (uint32_t *)sp);
@@ -482,6 +546,7 @@ void chDbgPanic3(const char *msg, const char * file, int line) {
 		strlncpy(err->file, file, efi::size(err->file));
 		err->line = line;
 		strlncpy(err->msg, msg, efi::size(err->msg));
+		err->FaultTimeNt = getTimeNowLowerNt();
 		err->Cookie = ErrorCookie::ChibiOsPanic;
 		// copy stack last as it can be corrupted and cause another exeption
 		uint32_t *sp = &tmp;
@@ -681,6 +746,7 @@ static void firmwareErrorV(ObdCode code, const char *fmt, va_list ap) {
 	auto err = &bkpram->err;
 	if (err->Cookie == ErrorCookie::None) {
 		strlncpy(err->msg, criticalErrorMessageBuffer, sizeof(err->msg));
+		err->FaultTimeNt = getTimeNowLowerNt();
 		err->Cookie = ErrorCookie::FirmwareError;
 		// copy stack last as it can be corrupted and cause another exeption
 		uint32_t *sp = &tmp;

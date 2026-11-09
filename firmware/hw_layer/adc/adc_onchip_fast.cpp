@@ -153,7 +153,9 @@ static void fastAdcErrorCB(ADCDriver *, adcerror_t err) {
 	if (err == ADC_ERR_OVERFLOW) {
 		engine->outputChannels.fastAdcOverrunCount++;
 	}
-	// TODO: restart?
+	// No restart needed here: the driver is back in ADC_READY after this
+	// callback and the next timer tick starts a conversion. A conversion that
+	// never finishes, without an error, is handled in startConversionI().
 }
 
 #if defined(EFI_INTERNAL_FAST_ADC_PWM)
@@ -254,17 +256,59 @@ int AdcDevice::enableChannel(adc_channel_e hwChannel) {
 	return channelAdcIndex;
 }
 
+// A conversion group finishes well within one timer tick. On a CX at a coil
+// event (2026-11-06) the driver stayed ADC_ACTIVE with neither a completion nor
+// an error interrupt, and MAP froze until the reboot 0.65 s later. After this
+// many ticks in a row without a finished conversion it is restarted.
+// See https://github.com/rusefi/rusefi/issues/6399
+static constexpr uint8_t FAST_ADC_STUCK_TICKS = 20;
+static uint8_t fastAdcNotReadyTicks = 0;
+
+#if defined(STM32F4XX) || defined(STM32F7XX)
+// What adcStopConversionI() does (ADCv2 adc_lld_stop_conversion), except that
+// dmaStreamDisable() there spins until the stream lets go of EN, and a wedged
+// DMA would hang this interrupt. One attempt per call instead.
+// Returns true once the driver is back in ADC_READY.
+static bool tryStopStuckConversionI(ADCDriver *adcp) {
+	adcp->dmastp->stream->CR &= ~(STM32_DMA_CR_TCIE | STM32_DMA_CR_HTIE |
+		STM32_DMA_CR_TEIE | STM32_DMA_CR_DMEIE | STM32_DMA_CR_EN);
+	if ((adcp->dmastp->stream->CR & STM32_DMA_CR_EN) != 0) {
+		return false;
+	}
+	dmaStreamClearInterrupt(adcp->dmastp);
+	adcp->adc->CR1 = 0;
+	if ((adcp->adc->CR2 & ADC_CR2_CONT) != 0) {
+		adcp->adc->CR2 = 0;
+	}
+	adcp->adc->CR2 = ADC_CR2_ADON;
+	adcp->grpp = nullptr;
+	adcp->state = ADC_READY;
+	return true;
+}
+#else
+static bool tryStopStuckConversionI(ADCDriver *) {
+	return false;
+}
+#endif
+
 void AdcDevice::startConversionI()
 {
 	chSysLockFromISR();
 	if ((ADC_FAST_DEVICE.state == ADC_READY) ||
 		(ADC_FAST_DEVICE.state == ADC_ERROR)) {
+		fastAdcNotReadyTicks = 0;
 		/* drop volatile type qualifier - this is safe */
 		adcStartConversionI(adcp, hwConfig, (adcsample_t *)samples, depth);
 	} else {
 		engine->outputChannels.fastAdcErrorCount++;
-		// todo: when? why? criticalError("ADC fast not ready?");
-		// see notes at https://github.com/rusefi/rusefi/issues/6399
+		if (++fastAdcNotReadyTicks >= FAST_ADC_STUCK_TICKS) {
+			// a failed attempt waits another FAST_ADC_STUCK_TICKS
+			fastAdcNotReadyTicks = 0;
+			if (tryStopStuckConversionI(adcp)) {
+				engine->outputChannels.fastAdcRestartCount++;
+				adcStartConversionI(adcp, hwConfig, (adcsample_t *)samples, depth);
+			}
+		}
 	}
 	chSysUnlockFromISR();
 }

@@ -54,6 +54,8 @@ static_assert(sizeof(BackupSramData) <= 4096);
 
 static BKUP_RAM_NOINIT BackupSramData backupSramData;
 
+BKUP_RAM_NOINIT IgnitionBreadcrumb ignitionBreadcrumb;
+
 BackupSramData* getBackupSram() {
 	return &backupSramData;
 }
