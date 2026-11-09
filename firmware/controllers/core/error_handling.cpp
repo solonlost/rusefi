@@ -72,6 +72,7 @@ bool hasErrorReportFile() {
 
 #if EFI_BACKUP_SRAM
 static backupErrorState lastBootError;
+static bool lastBootWatchdogReset = false;
 static uint32_t bootCount = 0;
 #endif // EFI_BACKUP_SRAM
 
@@ -103,13 +104,10 @@ void errorHandlerInit() {
 
 	sramState->BootCount++;
 
-	// rethrowHardFault: see errorHandlerCheckLastBoot, the configuration is not loaded yet
-
 	Reset_Cause_t cause = getMCUResetCause();
-	// if reset by watchdog, signal a fatal error
-	if ((cause == Reset_Cause_IWatchdog) || (cause == Reset_Cause_WWatchdog)) {
-		firmwareError(ObdCode::OBD_PCM_Processor_Fault, "Watchdog Reset detected! Check SD card for report file.");
-	}
+	// Reported by errorHandlerReportLastBoot as a warning. A firmwareError here
+	// blocked fuel, spark and the pump until a power cycle with USB unplugged.
+	lastBootWatchdogReset = (cause == Reset_Cause_IWatchdog) || (cause == Reset_Cause_WWatchdog);
 #endif // EFI_PROD_CODE
 
 	// see https://wiki.rusefi.com/Resilience
@@ -119,24 +117,16 @@ void errorHandlerInit() {
 }
 
 void errorHandlerCheckLastBoot() {
-#if EFI_BACKUP_SRAM
-	backupErrorState *err = &lastBootError;
-	if (engineConfiguration->rethrowHardFault) {
-		if (err->Cookie == ErrorCookie::HardFault) {
-			criticalError("Last boot had hard fault type: %lx addr: %lx CSFR: %lx PC: %lx",
-				err->FaultType, err->FaultAddress, err->Csfr, err->FaultCtx.pc);
-		} else if (err->Cookie == ErrorCookie::ChibiOsPanic) {
-			criticalError("Last boot had ChibiOS panic %s %s:%d", err->msg, err->file, err->line);
-		}
-	}
+	// A crash or watchdog reset on the last boot is only ever a warning: it must
+	// not block fuel, spark or the pump on this one
 	errorHandlerReportLastBoot();
-#endif // EFI_BACKUP_SRAM
 }
 
 void errorHandlerReportLastBoot() {
 #if EFI_BACKUP_SRAM
 	backupErrorState *err = &lastBootError;
-	if (getTimeNowS() > 120) {
+	// rethrowHardFault: keep the report up for the whole boot, else the first two minutes
+	if (!engineConfiguration->rethrowHardFault && getTimeNowS() > 120) {
 		return;
 	}
 	// warningTsReport: the text shows in TunerStudio and lights its error indicator,
@@ -154,6 +144,9 @@ void errorHandlerReportLastBoot() {
 		warningTsReport(ObdCode::OBD_PCM_Processor_Fault, "Last boot: %s", err->msg);
 		break;
 	default:
+		if (lastBootWatchdogReset) {
+			warningTsReport(ObdCode::OBD_PCM_Processor_Fault, "Last boot ended in a watchdog reset");
+		}
 		break;
 	}
 #endif // EFI_BACKUP_SRAM

@@ -191,6 +191,30 @@ static void handlePrimaryRise145(CitroenCxTriggerState& s, efitick_t timestamp) 
 	setPosition(s, s.position + steps);
 }
 
+// 145P1 first stud: which revolution a cam edge seen before it puts the stud
+// at the end of (0: the stud starts the cycle, 1: the mid-cycle stud), -1 for
+// none. The edge counts only with ring teeth already arriving before it (a
+// key-on Hall glitch has none, cf. camMaySync) and only at the stored cam
+// angle from this stud, within CX_P1_CAM_EXPECTED_WINDOW_TEETH: about 6 teeth
+// before the cycle-start stud, or about 151 before the mid-cycle one.
+static int revolutionFromPreSyncCam(const CitroenCxTriggerState& s) {
+	if (s.ringTeethSinceCam > CX_CYCLE_TEETH + CX_P1_CAM_EXPECTED_WINDOW_TEETH
+			|| s.ringTeethBeforeLastCam < CX_CAM_SYNC_MIN_RING_TEETH) {
+		return -1;
+	}
+	// ring rises from the cam edge up to the stud after position 289 / 144
+	int camTooth = (int)floorf(expectedCamTeeth(s));
+	int toCycleStart = wrapCycle(CX_CYCLE_TEETH - 1 - camTooth);
+	int toMidCycle = wrapCycle(CX_TOOTH_COUNT - 1 - camTooth);
+	if (std::abs(s.ringTeethSinceCam - toCycleStart) <= CX_P1_CAM_EXPECTED_WINDOW_TEETH) {
+		return 0;
+	}
+	if (std::abs(s.ringTeethSinceCam - toMidCycle) <= CX_P1_CAM_EXPECTED_WINDOW_TEETH) {
+		return 1;
+	}
+	return -1;
+}
+
 // 145P1: single added flywheel tooth on the second trigger channel, once per
 // 360 degrees. Crank-anchored tooth zero: chain wind-up is excluded from the
 // timing reference entirely. Ring tooth 0 is the first ring tooth after it.
@@ -200,14 +224,20 @@ static void handleSecondarySync145P1(CitroenCxTriggerState& s, efitick_t timesta
 	float sinceRise = teethSinceLastRise(s, timestamp);
 
 	if (!s.crankSynced) {
-		// First sync after power-up or a stall comes from the stud alone. Cam
-		// edges before it are ignored (a key-on Hall glitch was seen on
-		// 2026-10-23); parity waits for the first cam pulse after this tooth.
+		// First sync after power-up or a stall comes from the stud: it anchors
+		// the count. Parity comes from a cam edge seen just before it when that
+		// edge passes revolutionFromPreSyncCam (not a key-on Hall glitch, seen on
+		// 2026-10-23), otherwise from the first cam pulse after this tooth.
+		int revolution = revolutionFromPreSyncCam(s);
 		s.ringTeethSinceFlywheel = 0;
 		s.syncSource = CxSyncSource::FlywheelPlusOne;
-		anchor(s, CX_TOOTH_COUNT - 1);
+		anchor(s, revolution == 0 ? CX_CYCLE_TEETH - 1 : CX_TOOTH_COUNT - 1);
+		s.phaseSynced = revolution >= 0;
 		s.flywheelPhaseValid = sinceRise >= 0;
 		s.flywheelPhase = s.flywheelPhaseValid ? sinceRise : 0;
+		// The cam gets CX_P1_CAM_MISSING_TEETH from crank sync before it counts
+		// as missing, not from power-up
+		s.ringTeethSinceCam = 0;
 		return;
 	}
 
@@ -373,6 +403,7 @@ static bool handleCamSync145P1(CitroenCxTriggerState& s, efitick_t timestamp) {
 	resetIfStalled(s, timestamp);
 	uint16_t teethSinceCam = s.ringTeethSinceCam;
 	s.ringTeethSinceCam = 0;
+	s.ringTeethBeforeLastCam = s.ringTeethSinceStart;
 	s.camMissing = false;
 	float sinceRise = maxF(teethSinceLastRise(s, timestamp), 0);
 

@@ -121,6 +121,8 @@ struct CitroenCxTriggerState {
 	// Raw primary rises since the last flywheel tooth (145P1) or cam pulse.
 	uint16_t ringTeethSinceFlywheel = 0;
 	uint16_t ringTeethSinceCam = UINT16_MAX;
+	// ringTeethSinceStart at the last cam pulse: zero for a key-on Hall glitch
+	uint16_t ringTeethBeforeLastCam = 0;
 
 	// 145P1: where the flywheel tooth falls, in teeth after ring tooth 144,
 	// learned at the anchor and tracked since. Lets jitter between the flywheel

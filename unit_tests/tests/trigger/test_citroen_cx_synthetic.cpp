@@ -661,9 +661,13 @@ TEST(citroenCxSynthetic, p1PhaseRequiredWaitsForCam) {
 	EXPECT_TRUE(getLimpManager()->allowIgnition().value);
 }
 
-// Cam edge during the revolution before the first flywheel tooth: ignored,
-// first sync is the stud's alone. Phase comes with the first cam pulse after.
-TEST(citroenCxSynthetic, p1CamBeforeFirstStudIgnored) {
+constexpr auto CX_P1_CRANK_TYPE = trigger_type_e::TT_CITROEN_CX_145P1_CRANK;
+
+// Cam edge during the revolution before the first flywheel tooth, with the
+// engine turning and at the stored cam angle from that tooth: the stud anchors
+// the count and the cam edge gives phase right away (as 7d28c09b23 did, now
+// guarded against the key-on glitch, see p1PreSyncCam* below).
+TEST(citroenCxSynthetic, p1CamBeforeFirstStudGivesPhase) {
 	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
 	setUpCxEngine(eth, trigger_type_e::TT_CITROEN_CX_145P1_CRANK);
 
@@ -680,10 +684,17 @@ TEST(citroenCxSynthetic, p1CamBeforeFirstStudIgnored) {
 		wasSynced = synced;
 	});
 
-	EXPECT_FALSE(phaseAtSync);
+	EXPECT_TRUE(phaseAtSync);
 	EXPECT_TRUE(engine->triggerCentral.triggerState.hasSynchronizedPhase());
 	EXPECT_EQ(CxSyncSource::FlywheelPlusOne, getCitroenCxTriggerState().syncSource);
 	EXPECT_EQ(0u, getCitroenCxTriggerState().camReanchorCounter);
+
+	auto run = runCxDecoder(CX_P1_CRANK_TYPE, makeCxEdges(c), 0, 0, c.camAngle);
+	expectContinuous(run);
+	EXPECT_EQ(run.syncAtAngle, run.phaseAtAngle);
+	EXPECT_GT(run.checked, 2 * CX_CYCLE_TEETH);
+	EXPECT_EQ(0, run.mismatches);
+	EXPECT_TRUE(run.flipsAt.empty());
 }
 
 // Running at 1500 rpm on 145P1 with lost ring teeth: steady RPM, all teeth
@@ -809,7 +820,9 @@ TEST(citroenCxSynthetic, p1KeyOnCamGlitchIgnored) {
 			expectContinuous(run);
 			EXPECT_GT(run.checked, 2 * CX_CYCLE_TEETH);
 			EXPECT_EQ(0, run.mismatches) << "glitch " << before << " us, start " << start;
-			EXPECT_GE(run.phaseAtAngle, firstCamAngleFrom(edges, run.syncAtAngle)) << "phase before a real cam pulse";
+			// never from the glitch (angle -1): a real cam edge before the first
+			// stud, with the engine turning, may give phase at that stud
+			EXPECT_GE(run.phaseAtAngle, firstCamAngleFrom(edges, 0)) << "phase before a real cam pulse";
 			EXPECT_LE(run.flipsAt.size(), 1u);
 			EXPECT_EQ(0u, getCitroenCxTriggerState().camReanchorCounter);
 			EXPECT_EQ(CxSyncSource::FlywheelPlusOne, getCitroenCxTriggerState().syncSource);
@@ -1343,4 +1356,119 @@ TEST(citroenCxSynthetic, p1CatchCarTune) {
 		EXPECT_GT(Sensor::getOrZero(SensorType::Rpm), 850);
 		EXPECT_GT(engine->engineState.dwellUnderChargeCounter, 5) << "RPM lag no longer shortens dwell: update this test";
 	}
+}
+
+// ---- 2026-11-09: cam-missing grace, phase from a cam edge before the first stud ----
+
+namespace {
+
+// 145P1 decoder alone: ring teeth after crank sync at which camMissing was
+// first set, -1 if never
+int ringTeethToCamMissing(const std::vector<CxEdge>& edges) {
+	resetCitroenCxTriggerState();
+	setCitroenCxP1CamAngle(540);
+	const auto& cx = getCitroenCxTriggerState();
+	int teethSinceSync = -1;
+	for (const auto& e : edges) {
+		efitick_t t = cxTimestamp(e);
+		if (e.kind == CxEdgeKind::RingRise) {
+			handleCitroenCxTrigger(CX_P1, SHAFT_PRIMARY_RISING, t);
+			if (teethSinceSync >= 0) {
+				teethSinceSync++;
+			}
+		} else if (e.kind == CxEdgeKind::FlywheelRise) {
+			handleCitroenCxTrigger(CX_P1, SHAFT_SECONDARY_RISING, t);
+		} else if (e.kind == CxEdgeKind::CamRise) {
+			handleCitroenCxCamPulse(CX_P1, t);
+		}
+		if (cx.crankSynced && teethSinceSync < 0) {
+			teethSinceSync = 0;
+		}
+		if (cx.camMissing) {
+			return teethSinceSync;
+		}
+	}
+	return -1;
+}
+
+} // namespace
+
+// First cam pulse about 500 ring teeth after stud sync: not missing. It used to
+// be flagged at the first ring tooth after sync (counter from power-up), and
+// P0341 raised at the next tooth 0.
+TEST(citroenCxSynthetic, p1CamMissingWaitsAfterSync) {
+	CxSimConfig c;
+	c.startAngle = 600;
+	c.camFromAngle = 1720;
+	c.cycles = 4;
+	EXPECT_EQ(-1, ringTeethToCamMissing(makeCxEdges(c)));
+
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+	setUpCxEngine(eth, CX_P1);
+	bool p0341 = false;
+	feedCxEngine(eth, makeCxEdges(c), [&](const CxEdge&) {
+		p0341 |= engine->engineState.warnings.isWarningNow(ObdCode::OBD_Camshaft_Position_Sensor_Circuit_Range_Performance);
+	});
+	EXPECT_FALSE(p0341);
+	EXPECT_TRUE(engine->triggerCentral.triggerState.hasSynchronizedPhase());
+}
+
+// Cam dead from power-up: missing after CX_P1_CAM_MISSING_TEETH ring teeth
+// from crank sync
+TEST(citroenCxSynthetic, p1CamMissingCountsFromSync) {
+	CxSimConfig c;
+	c.startAngle = 600;
+	c.camFromAngle = 1e9;
+	c.cycles = 4;
+	int teeth = ringTeethToCamMissing(makeCxEdges(c));
+	EXPECT_GT(teeth, CX_P1_CAM_MISSING_TEETH - 2);
+	EXPECT_LT(teeth, CX_P1_CAM_MISSING_TEETH + 3);
+}
+
+// The cycle-start stud missed: the cam edge before the mid-cycle stud (about
+// 217 teeth for a cam at 540) still gives phase at that stud
+TEST(citroenCxSynthetic, p1PreSyncCamGivesPhaseAtMidStud) {
+	CxSimConfig c;
+	c.startAngle = 400;
+	c.studOffFrom = 700;
+	c.studOffUntil = 730;
+	c.cycles = 4;
+	auto run = runCxDecoder(CX_P1, makeCxEdges(c), 0, 0, c.camAngle);
+	expectContinuous(run);
+	EXPECT_NEAR(1078.8, run.syncAtAngle, 2);
+	EXPECT_EQ(run.syncAtAngle, run.phaseAtAngle);
+	EXPECT_GT(run.checked, 2 * CX_CYCLE_TEETH);
+	EXPECT_EQ(0, run.mismatches);
+	EXPECT_TRUE(run.flipsAt.empty());
+}
+
+// A cam edge with the engine turning but not at the stored cam angle from the
+// first stud (stray edge): no phase at that stud, it waits for the real cam
+TEST(citroenCxSynthetic, p1PreSyncCamAtWrongDistanceIgnored) {
+	CxSimConfig c;
+	c.startAngle = 600;
+	c.extraCam = { 650 };
+	c.cycles = 4;
+	auto edges = makeCxEdges(c);
+	auto run = runCxDecoder(CX_P1, edges, 0, 0, c.camAngle);
+	expectContinuous(run);
+	EXPECT_LT(run.syncAtAngle, 720);
+	EXPECT_GE(run.phaseAtAngle, firstCamAngleFrom(edges, 700));
+	EXPECT_EQ(0, run.mismatches);
+}
+
+// A key-on Hall glitch that happens to sit at the right distance (about 70
+// ring teeth) before the first stud: no ring teeth before it, so no phase
+TEST(citroenCxSynthetic, p1PreSyncGlitchAtRightDistanceIgnored) {
+	CxSimConfig c;
+	c.startAngle = 545;
+	c.camFromAngle = 800;
+	c.camGlitchBeforeStartUs = { 50'000 };
+	c.cycles = 4;
+	auto edges = makeCxEdges(c);
+	auto run = runCxDecoder(CX_P1, edges, 0, 0, c.camAngle);
+	expectContinuous(run);
+	EXPECT_LT(run.syncAtAngle, 720);
+	EXPECT_GE(run.phaseAtAngle, firstCamAngleFrom(edges, 0));
+	EXPECT_EQ(0, run.mismatches);
 }
