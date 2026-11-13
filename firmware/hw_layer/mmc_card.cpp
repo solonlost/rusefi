@@ -633,6 +633,9 @@ static bool sdLoggerFailed = false;
 static bool sdLoggedSuppressed = false;
 
 #if EFI_TOOTH_LOGGER
+static constexpr int TOOTH_LOG_SYNC_MS = 100;
+static Timer toothLogSyncTimer;
+
 static int sdLoggerTooth(FIL *fd) {
 	int ret = 0;
 
@@ -669,6 +672,14 @@ static int sdLoggerTooth(FIL *fd) {
 	ret = ToothLoggerWriter(logBuffer);
 	if (ret > 0) {
 		// we have data, we have successfully wrote it
+		// Make it durable now and then: a file still open when the power goes
+		// is lost whole (2026-11-13: 23 of 29 files 0 bytes after key-off).
+		// Every buffer at cranking speed; at most every TOOTH_LOG_SYNC_MS above.
+		if (toothLogSyncTimer.hasElapsedMs(TOOTH_LOG_SYNC_MS)) {
+			logBuffer.flush();
+			logBuffer.sync();
+			toothLogSyncTimer.reset();
+		}
 		return ret;
 	}
 

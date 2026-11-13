@@ -14,6 +14,7 @@
 
 #include "knock_logic.h"
 #include "backup_ram.h"
+#include "trigger_citroen_cx.h"
 
 #if EFI_ENGINE_CONTROL
 
@@ -570,6 +571,53 @@ static void prepareIgnitionSchedule() {
 	initializeIgnitionActions();
 }
 
+// Distance going forward from `from` to `to` in the engine cycle, [0, cycle)
+static angle_t forwardAngle(angle_t from, angle_t to, angle_t cycle) {
+	angle_t d = to - from;
+	while (d < 0) {
+		d += cycle;
+	}
+	while (d >= cycle) {
+		d -= cycle;
+	}
+	return d;
+}
+
+// CX triggers: the dwell start of this event, decided on the current tooth from
+// the speed of the last few ring teeth (rpmCalculator.oneDegreeUs, see
+// updateCitroenCxSpeed) and the dwell time, instead of the angle worked out when
+// this event last fired, a cycle earlier. Returns false when no dwell starts
+// before the next tooth. A dwell start already behind the crank (speed jump)
+// starts now, shortened, rather than losing the spark.
+static bool liveDwellStart(IgnitionEvent *event, angle_t sparkAngle, floatms_t dwellMs,
+		float currentPhase, float nextPhase, angle_t *dwellAngle) {
+	angle_t cycle = engine->engineState.engineCycle;
+	angle_t toSpark = forwardAngle(currentPhase, sparkAngle, cycle);
+	if (event->liveDwellScheduled) {
+		// past this spark: the next one may be scheduled
+		if (toSpark >= cycle / 2) {
+			event->liveDwellScheduled = false;
+		}
+		return false;
+	}
+	float oneDegreeUs = engine->rpmCalculator.oneDegreeUs;
+	if (std::isnan(oneDegreeUs) || oneDegreeUs <= 0) {
+		return false;
+	}
+	angle_t dwellStart = sparkAngle - MS2US(dwellMs) / oneDegreeUs;
+	angle_t toDwell = forwardAngle(currentPhase, dwellStart, cycle);
+	angle_t toothAngle = forwardAngle(currentPhase, nextPhase, cycle);
+	if (toDwell < toothAngle) {
+		*dwellAngle = forwardAngle(0, dwellStart, cycle);
+		return true;
+	}
+	if (toSpark < toDwell && toSpark < cycle / 2) {
+		*dwellAngle = currentPhase;
+		return true;
+	}
+	return false;
+}
+
 void onTriggerEventSparkLogic(float rpm, efitick_t edgeTimestamp, float currentPhase, float nextPhase) {
 	ScopePerf perf(PE::OnTriggerEventSparkLogic);
 
@@ -608,6 +656,8 @@ void onTriggerEventSparkLogic(float rpm, efitick_t edgeTimestamp, float currentP
 		engine->engineState.useOddFireWastedSpark
 		&& getCurrentIgnitionMode() == IM_WASTED_SPARK;
 
+	bool liveDwell = isCitroenCxTrigger(engineConfiguration->trigger.type);
+
 	if (engine->ignitionEvents.isReady) {
 		for (size_t i = 0; i < engineConfiguration->cylindersCount; i++) {
 			IgnitionEvent *event = &engine->ignitionEvents.elements[i];
@@ -620,8 +670,15 @@ void onTriggerEventSparkLogic(float rpm, efitick_t edgeTimestamp, float currentP
 				continue;
 			}
 
+			if (liveDwell) {
+				if (!liveDwellStart(event, sparkAngle, dwellMs, currentPhase, nextPhase, &dwellAngle)) {
+					continue;
+				}
+				event->liveDwellScheduled = true;
+			}
+
 			bool isOddCylWastedEvent = false;
-			if (enableOddCylinderWastedSpark) {
+			if (enableOddCylinderWastedSpark && !liveDwell) {
 				auto dwellAngleWastedEvent = dwellAngle + 360;
 				if (dwellAngleWastedEvent > 720) {
 					dwellAngleWastedEvent -= 720;
@@ -641,7 +698,7 @@ void onTriggerEventSparkLogic(float rpm, efitick_t edgeTimestamp, float currentP
 				}
 			}
 
-			if (!isOddCylWastedEvent && !isPhaseInRange(dwellAngle, currentPhase, nextPhase)) {
+			if (!liveDwell && !isOddCylWastedEvent && !isPhaseInRange(dwellAngle, currentPhase, nextPhase)) {
 				continue;
 			}
 

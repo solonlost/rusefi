@@ -287,12 +287,37 @@ void RpmCalculator::setSpinningUp(efitick_t nowNt) {
  * updated here.
  * This callback is invoked on interrupt thread.
  */
+// CX, every tooth: RPM (tables, cranking/running switch) is the average over
+// the last revolution, which updates within a fraction of a revolution and at
+// steady speed equals the per-cycle value, compression ripple included. The
+// angle <-> time factor (dwell, spark, injection) is the speed of the last
+// CX_SPEED_TEETH: once per 720 degrees left the dwell far off target whenever
+// the engine sped up or slowed down (2026-11-13).
+static void updateCitroenCxSpeed(RpmCalculator *rpmState) {
+	float revolutionToothNt = getCitroenCxToothPeriodNt(CX_TOOTH_COUNT);
+	float recentToothNt = getCitroenCxToothPeriodNt(CX_SPEED_TEETH);
+	if (revolutionToothNt <= 0 || recentToothNt <= 0) {
+		return;
+	}
+	rpmState->setRpmValue(60 * US_PER_SECOND_F / (NT2USF(revolutionToothNt) * CX_TOOTH_COUNT));
+	if (rpmState->getCachedRpm() > 0) {
+		rpmState->oneDegreeUs = NT2USF(recentToothNt) / CX_TOOTH_SPACING;
+	}
+}
+
 void rpmShaftPositionCallback(trigger_event_e ckpSignalType,
 		uint32_t trgEventIndex, efitick_t nowNt) {
 
 	bool alwaysInstantRpm = engineConfiguration->alwaysInstantRpm;
 
 	RpmCalculator *rpmState = &engine->rpmCalculator;
+
+	auto triggerType = engine->triggerCentral.primaryTriggerConfiguration.TriggerType.type;
+	bool isCx = isCitroenCxTrigger(triggerType);
+	// CX: once the per-cycle path below has established RPM, the ring teeth
+	// give the crank speed on every tooth (updateCitroenCxSpeed)
+	bool cxRingSpeed = isCx && rpmState->getCachedRpm() > 0
+		&& getCitroenCxToothPeriodNt(CX_TOOTH_COUNT) > 0;
 
 	if (trgEventIndex == 0) {
 		if (HAVE_CAM_INPUT()) {
@@ -312,7 +337,7 @@ void rpmShaftPositionCallback(trigger_event_e ckpSignalType,
 		 * and each revolution of crankshaft consists of two engine cycles revolutions
 		 *
 		 */
-			if (!alwaysInstantRpm) {
+			if (!alwaysInstantRpm && !cxRingSpeed) {
 				if (periodSeconds == 0) {
 					rpmState->setRpmValue(0);
 					rpmState->rpmRate = 0;
@@ -339,15 +364,16 @@ void rpmShaftPositionCallback(trigger_event_e ckpSignalType,
 	// CX custom trigger: listener indices span 0..289, exceeding the
 	// PWM_PHASE_MAX_COUNT-sized instant RPM state, and the stub shape's
 	// eventAngles are meaningless for the 145-tooth wheel. Skip instant RPM;
-	// the once-per-cycle period math above provides RPM from the second
-	// cycle boundary onwards. The CX decoder emits each index exactly once per
-	// cycle (count corrections included) and restarts lastTdcTimer when 145P1
-	// moves the cycle by a revolution, so that period is always 720 degrees.
-	{
-		auto triggerType = engine->triggerCentral.primaryTriggerConfiguration.TriggerType.type;
-		if (isCitroenCxTrigger(triggerType)) {
-			return;
+	// the once-per-cycle period math above establishes RPM from the second
+	// cycle boundary, then the ring teeth take over on every tooth. The CX
+	// decoder emits each index exactly once per cycle (count corrections
+	// included) and restarts lastTdcTimer when 145P1 moves the cycle by a
+	// revolution, so that period is always 720 degrees.
+	if (isCx) {
+		if (cxRingSpeed) {
+			updateCitroenCxSpeed(rpmState);
 		}
+		return;
 	}
 
 

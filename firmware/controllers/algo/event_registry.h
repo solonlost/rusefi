@@ -92,6 +92,9 @@ public:
 	int8_t coilIndex = 0;
 	// outputs as bits of enginePins.coils, for the crash report's last ignition event
 	uint16_t coilMask = 0;
+	// CX live dwell (onTriggerEventSparkLogic): dwell and spark scheduled for the
+	// spark ahead; cleared once the crank is past that spark
+	bool liveDwellScheduled = false;
 	char *name = nullptr;
 	IgnitionOutputPin *getOutputForLoggins();
 };

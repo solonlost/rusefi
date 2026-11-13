@@ -56,10 +56,11 @@ TEST(realCitroenCx, cranking145M1) {
 	EXPECT_TRUE(gotRpm) << "never got RPM";
 	EXPECT_TRUE(gotFullSync) << "never got full (720 degree) sync";
 
-	// Cranking speed on the starter: expect something plausible
+	// The log ends as the starter lets go: the last revolution averages 88 rpm
+	// (about 200 before). RPM follows the ring teeth within a revolution now,
+	// where the once-per-cycle value still showed the faster revolutions.
 	auto rpm = Sensor::getOrZero(SensorType::Rpm);
-	EXPECT_GT(rpm, 100);
-	EXPECT_LT(rpm, 500);
+	EXPECT_NEAR(88, rpm, 10);
 
 	// Sync budget: within ~6 crank revolutions. One revolution is 145 rise+fall
 	// CSV lines on the crank channel plus cam lines, so allow 6 * 300 events.
@@ -94,7 +95,8 @@ TEST(realCitroenCx, camCheckRealData) {
 	EXPECT_TRUE(cx.crankSynced);
 	EXPECT_TRUE(cx.phaseSynced);
 	EXPECT_TRUE(gotFullSync);
-	EXPECT_GT(Sensor::getOrZero(SensorType::Rpm), 100);
+	// last revolution as the starter lets go, see cranking145M1
+	EXPECT_NEAR(88, Sensor::getOrZero(SensorType::Rpm), 10);
 
 	// Physical flutter (+/-0.65 tooth measured) stays well within threshold.
 	// The MSL-to-CSV conversion redistributes teeth across sampling interval

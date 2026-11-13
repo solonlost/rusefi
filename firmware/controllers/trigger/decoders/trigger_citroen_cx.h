@@ -121,6 +121,14 @@ struct CitroenCxTriggerState {
 
 	// Raw primary rises since power-up or a stall (saturating)
 	uint16_t ringTeethSinceStart = 0;
+
+	// Ring tooth periods of the last revolution, one per tooth (a missed tooth's
+	// share filled in), for the crank speed: counted per physical tooth, so count
+	// corrections, swallowed teeth and stud/cam events do not disturb them.
+	uint32_t toothPeriods[CX_TOOTH_COUNT] = {};
+	uint8_t nextToothPeriod = 0;
+	uint8_t toothPeriodCount = 0;
+	uint32_t toothPeriodSum = 0;
 	// Raw primary rises since the last flywheel tooth (145P1) or cam pulse.
 	uint16_t ringTeethSinceFlywheel = 0;
 	uint16_t ringTeethSinceCam = UINT16_MAX;
@@ -199,5 +207,15 @@ bool handleCitroenCxCamPulse(trigger_type_e triggerType, efitick_t timestamp);
 void setCitroenCxP1CamAngle(float degrees);
 float getCitroenCxP1CamAngle();
 const CitroenCxTriggerState& getCitroenCxTriggerState();
+
+// Average ring tooth period, NT, over the last `teeth` ring teeth (up to one
+// revolution), 0 until that many have been seen
+float getCitroenCxToothPeriodNt(int teeth);
+// Ring teeth for the crank speed that turns angles into times (dwell, spark,
+// injection): the speed near the event. On the 2026-11-13 start (re_24.teeth)
+// the last single tooth gave every spark within 10 % of its dwell; a 4-tooth
+// average lagged 33 % when the engine picked up from a near-stall, and
+// extrapolating the trend overshot at cranking (15-20 %).
+static constexpr int CX_SPEED_TEETH = 1;
 
 void initializeCitroenCxStub(TriggerWaveform *s);

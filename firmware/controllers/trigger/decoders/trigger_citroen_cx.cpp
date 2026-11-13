@@ -131,6 +131,34 @@ static void anchor(CitroenCxTriggerState& s, int lastPosition) {
 	s.crankSynced = true;
 }
 
+static void pushToothPeriod(CitroenCxTriggerState& s, uint32_t period) {
+	if (s.toothPeriodCount == CX_TOOTH_COUNT) {
+		s.toothPeriodSum -= s.toothPeriods[s.nextToothPeriod];
+	} else {
+		s.toothPeriodCount++;
+	}
+	s.toothPeriods[s.nextToothPeriod] = period;
+	s.toothPeriodSum += period;
+	s.nextToothPeriod = s.nextToothPeriod + 1 == CX_TOOTH_COUNT ? 0 : s.nextToothPeriod + 1;
+}
+
+float getCitroenCxToothPeriodNt(int teeth) {
+	const auto& s = s_cxState;
+	if (teeth <= 0 || teeth > s.toothPeriodCount) {
+		return 0;
+	}
+	if (teeth == CX_TOOTH_COUNT) {
+		return (float)s.toothPeriodSum / CX_TOOTH_COUNT;
+	}
+	uint32_t sum = 0;
+	int index = s.nextToothPeriod;
+	for (int i = 0; i < teeth; i++) {
+		index = index == 0 ? CX_TOOTH_COUNT - 1 : index - 1;
+		sum += s.toothPeriods[index];
+	}
+	return (float)sum / teeth;
+}
+
 static void handlePrimaryRise145(CitroenCxTriggerState& s, efitick_t timestamp) {
 	s.emitCount = 0;
 	if (resetIfStalled(s, timestamp)) {
@@ -152,6 +180,9 @@ static void handlePrimaryRise145(CitroenCxTriggerState& s, efitick_t timestamp) 
 		bool normal = ratio > 1 / CX_MISSED_TOOTH_RATIO_MIN && ratio < CX_MISSED_TOOTH_RATIO_MIN;
 		s.normalPeriods = normal ? minI(s.normalPeriods + 1, 2) : 0;
 		s.lastToothPeriod = period / (1 + missed);
+		for (int i = 0; i <= missed; i++) {
+			pushToothPeriod(s, s.lastToothPeriod);
+		}
 	}
 	s.lastPrimaryRise = timestamp;
 

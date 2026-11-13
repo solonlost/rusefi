@@ -48,6 +48,9 @@ struct CxSimConfig {
 	std::vector<std::pair<double, float>> rpmProfile;
 	// speed ripple from compression, twice per crank revolution
 	float ripple = 0.2f;
+	// above zero: the ripple shrinks with speed, ripple * rippleRefRpm / rpm
+	// (compression ripple is large at cranking, small once running)
+	float rippleRefRpm = 0;
 	// flywheel tooth, in ring teeth after ring tooth 144
 	float flywheelPhase = 0.5f;
 	float flywheelJitterTeeth = 0;
@@ -143,7 +146,8 @@ std::vector<CxEdge> makeCxEdges(const CxSimConfig& c) {
 		} else if (c.rpmEnd > 0) {
 			rpm += (c.rpmEnd - c.rpm) * std::clamp((angle - from) / (to - from), 0.0, 1.0);
 		}
-		return rpm * 360.0 / 60e6 * (1 + c.ripple * std::sin(2 * angle * CX_PI / 180));
+		double ripple = c.rippleRefRpm > 0 ? c.ripple * std::min(1.0, c.rippleRefRpm / rpm) : c.ripple;
+		return rpm * 360.0 / 60e6 * (1 + ripple * std::sin(2 * angle * CX_PI / 180));
 	};
 	const double step = 0.05;
 	double t = 0;
@@ -1354,7 +1358,13 @@ TEST(citroenCxSynthetic, p1CatchCarTune) {
 		EXPECT_EQ(0u, getCitroenCxTriggerState().countCorrectionCounter) << "ripple " << ripple;
 		EXPECT_TRUE(engine->triggerCentral.triggerState.hasSynchronizedPhase());
 		EXPECT_GT(Sensor::getOrZero(SensorType::Rpm), 850);
-		EXPECT_GT(engine->engineState.dwellUnderChargeCounter, 5) << "RPM lag no longer shortens dwell: update this test";
+		// RPM used to lag a whole cycle here and dwell came out short on most
+		// sparks (dwellUnderChargeCounter 15-19, the car 6-16); the ring-tooth
+		// speed holds it now
+		// what is left comes from the +/-20-35 % ripple this test keeps at full
+		// size up to 900 rpm
+		EXPECT_LE(engine->engineState.dwellUnderChargeCounter, 5) << "ripple " << ripple;
+		EXPECT_EQ(0, engine->engineState.sparkOutOfOrderCounter);
 	}
 }
 
@@ -1553,4 +1563,195 @@ TEST(citroenCxSynthetic, ignitionEventCoilMask) {
 	EXPECT_EQ(0b0110, engine->ignitionEvents.elements[1].coilMask);
 	EXPECT_EQ(0b1001, engine->ignitionEvents.elements[2].coilMask);
 	EXPECT_EQ(0b0110, engine->ignitionEvents.elements[3].coilMask);
+}
+
+// ---- 2026-11-13: dwell from the ring-tooth speed ----
+
+namespace {
+
+// Coil charge actually delivered per spark (dwell start to spark), against the
+// target dwell at the dwell start
+struct CxDwellWatch {
+	struct Spark {
+		double onUs;
+		double offUs;
+		float targetMs;
+		double ratio() const {
+			return (offUs - onUs) / (1000.0 * targetMs);
+		}
+	};
+	std::map<IgnitionEvent*, std::pair<double, float>> charging;
+	std::vector<Spark> sparks;
+
+	CxDwellWatch() {
+		engine->onIgnitionEvent = [this](IgnitionEvent* event, bool on) {
+			double nowUs = NT2US(getTimeNowNt());
+			if (on) {
+				charging[event] = { nowUs, engine->ignitionState.getDwell() };
+				return;
+			}
+			auto it = charging.find(event);
+			if (it != charging.end()) {
+				sparks.push_back({ it->second.first, nowUs, it->second.second });
+				charging.erase(it);
+			}
+		};
+	}
+
+	~CxDwellWatch() {
+		engine->onIgnitionEvent = nullptr;
+	}
+
+	// sparks whose dwell started at or after fromUs; prints them on one line
+	std::vector<Spark> from(double fromUs, const char* name) const {
+		std::vector<Spark> result;
+		std::string text;
+		for (const auto& spark : sparks) {
+			if (spark.onUs >= fromUs) {
+				result.push_back(spark);
+				char buffer[32];
+				snprintf(buffer, sizeof(buffer), " %.2f/%.1f", (spark.offUs - spark.onUs) / 1000, spark.targetMs);
+				text += buffer;
+			}
+		}
+		printf("DWELL %s: %d sparks, delivered/target ms:%s\n", name, (int)result.size(), text.c_str());
+		return result;
+	}
+};
+
+void expectDwellWithin(const std::vector<CxDwellWatch::Spark>& sparks, double tolerance) {
+	for (const auto& spark : sparks) {
+		EXPECT_NEAR(1, spark.ratio(), tolerance) << "dwell " << (spark.offUs - spark.onUs) / 1000
+			<< " ms against " << spark.targetMs << " ms at " << spark.onUs / 1e6 << " s";
+	}
+}
+
+// .teeth CSV (SD trigger log): Primary = ring gear, Cam 1 = cam Hall, Cam 2 = stud
+std::vector<CxEdge> readTeethFile(const char* path) {
+	std::vector<CxEdge> edges;
+	FILE* f = fopen(path, "r");
+	if (!f) {
+		ADD_FAILURE() << "cannot open " << path;
+		return edges;
+	}
+	char line[256];
+	fgets(line, sizeof(line), f);
+	double t0 = -1;
+	int prev[3] = { -1, -1, -1 };
+	while (fgets(line, sizeof(line), f)) {
+		double t;
+		int primary, cam1, cam2;
+		if (sscanf(line, "%lf, %d, %d, %d", &t, &primary, &cam1, &cam2) != 4) {
+			continue;
+		}
+		if (t0 < 0) {
+			t0 = t;
+		}
+		double us = (t - t0) * 1e6;
+		if (prev[0] >= 0 && primary != prev[0]) {
+			edges.push_back({ -1, primary ? CxEdgeKind::RingRise : CxEdgeKind::RingFall, -1, us });
+		}
+		if (prev[2] >= 0 && cam2 != prev[2]) {
+			edges.push_back({ -1, cam2 ? CxEdgeKind::FlywheelRise : CxEdgeKind::FlywheelFall, -1, us });
+		}
+		if (prev[1] >= 0 && cam1 != prev[1]) {
+			edges.push_back({ -1, cam1 ? CxEdgeKind::CamRise : CxEdgeKind::CamFall, -1, us });
+		}
+		prev[0] = primary;
+		prev[1] = cam1;
+		prev[2] = cam2;
+	}
+	fclose(f);
+	return edges;
+}
+
+// The firststart tune: 2.5 ms x 1.16 at 12 V running, 3.5 ms cranking
+void setUpCxDwell() {
+	setArrayValues(config->sparkDwellValues, 2.9f);
+	setArrayValues(config->dwellVoltageCorrValues, 1.0f);
+	engineConfiguration->ignitionDwellForCrankingMs = 3.5f;
+}
+
+// Edge time of the n-th ring rise after crank sync
+struct CxSyncWatch {
+	int risesAfterSync = -1;
+	double secondRevolutionUs = 1e18;
+
+	void sample(const CxEdge& e) {
+		if (risesAfterSync < 0 && getCitroenCxTriggerState().crankSynced) {
+			risesAfterSync = 0;
+		}
+		if (risesAfterSync >= 0 && e.kind == CxEdgeKind::RingRise && ++risesAfterSync == CX_TOOTH_COUNT) {
+			secondRevolutionUs = 1'000'000 + e.timeUs;
+		}
+	}
+};
+
+} // namespace
+
+// The start attempt of 2026-11-13 (re_24.teeth, SD trigger log, unit 1, 10 Nov
+// build): cranking at 160 rpm, firing, run-up to 650 rpm in about a second, run
+// down to a stop. On the car the coils got 3.6-4.1 ms while cranking and
+// 0.8-2.8 ms against 2.9 ms while it ran up: the dwell angle came from an RPM
+// updated once per 720 degrees.
+TEST(citroenCxSynthetic, p1DwellReplayRe24) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+	setUpCxCarTune(eth);
+	setUpCxDwell();
+
+	auto edges = readTeethFile("tests/trigger/resources/citroen-cx-re24.teeth");
+	ASSERT_GT(edges.size(), 4000u);
+	CxDwellWatch dwell;
+	CxSyncWatch sync;
+	feedCxEngineIsrOrder(eth, edges, 50, [&](const CxEdge& e) {
+		sync.sample(e);
+	});
+
+	auto sparks = dwell.from(sync.secondRevolutionUs, "re_24");
+	EXPECT_GT(sparks.size(), 15u);
+	expectDwellWithin(sparks, 0.15);
+	EXPECT_EQ(0, engine->engineState.sparkOutOfOrderCounter);
+	EXPECT_EQ(0, engine->engineState.overDwellCanceledCounter);
+	EXPECT_FALSE(hasFirmwareError());
+}
+
+// Run-up from 160 to 900 rpm in about a second and back down, with cranking
+// compression ripple that fades with speed
+TEST(citroenCxSynthetic, p1DwellRunUpAndDown) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+	setUpCxCarTune(eth);
+	setUpCxDwell();
+
+	CxSimConfig c;
+	c.rpm = 160;
+	// 2 cycles cranking, 160 -> 900 rpm over ~1 s (mean 530 rpm: 3180 deg),
+	// 900 -> 200 rpm over ~1 s, a cycle at 200
+	c.rpmProfile = { { 0, 160 }, { 1440, 160 }, { 1440 + 3180, 900 }, { 1440 + 3180 + 3300, 200 }, { 1440 + 3180 + 3300 + 720, 200 } };
+	c.ripple = 0.25f;
+	c.rippleRefRpm = 160;
+	c.cycles = 13;
+	c.camAngle = 695;
+	c.flywheelPhase = 0.35f;
+	auto edges = makeCxEdges(c);
+	CxDwellWatch dwell;
+	CxSyncWatch sync;
+	double runningAtAngle = -1;
+	feedCxEngineIsrOrder(eth, edges, 50, [&](const CxEdge& e) {
+		sync.sample(e);
+		if (runningAtAngle < 0 && engine->rpmCalculator.isRunning()) {
+			runningAtAngle = e.angle;
+		}
+	});
+
+	auto sparks = dwell.from(sync.secondRevolutionUs, "run-up");
+	EXPECT_GT(sparks.size(), 40u);
+	expectDwellWithin(sparks, 0.15);
+	EXPECT_EQ(0, engine->engineState.sparkOutOfOrderCounter);
+	EXPECT_EQ(0, engine->engineState.overDwellCanceledCounter);
+	EXPECT_FALSE(hasFirmwareError());
+
+	// Cranking to running within a revolution of crossing cranking.rpm (450)
+	double crossing = c.startAngle + 1440 + 3180 * (450 - 160) / (900 - 160.0);
+	EXPECT_GE(runningAtAngle, crossing - 90) << "running before the crank got there";
+	EXPECT_LE(runningAtAngle, crossing + 360) << "running more than a revolution late";
 }
