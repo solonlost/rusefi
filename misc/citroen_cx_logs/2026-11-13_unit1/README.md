@@ -53,7 +53,7 @@ All the ECU reboots on 13 Nov came about 18–19 µs after the coils of cylinder
 | `00001_fail_HardFault.txt` | HardFault, pc 0xecbb76ec | coils 1+4 off, 18 µs before the fault |
 | `00003_fail_HardFault.txt` | HardFault, pc 0x55555554 (stack fill pattern), r0–r3 = 0 | coils 1+4 off, 18 µs before |
 | `00005_fail_HardFault.txt` | BusFault at 0x48271030, pc 0x00246aa0 (`shaft_callback`: reading the trigger pin's GPIO register through a port address that is not a GPIO port; the firmware writes that pointer only at start-up) | coils 1+4 off, 19 µs before |
-| `00007_fail_HardFault.txt` | HardFault, pc 0x00f0e36c, xpsr 0. SP was 0x20024330, inside the EXTI edge queue (0x20024328 in this build), and the "pc" is one of the queued trigger timestamps (they step by about 0x570 ticks = 348 µs, a ring tooth at cranking speed). No firmware code moves SP there. | coils 1+4 off, 19 µs before |
+| `00007_fail_HardFault.txt` | HardFault, pc 0x00f0e36c, xpsr 0. SP was 0x20024330, inside the EXTI edge queue (0x20024328 in this build), and the "pc" is one of the queued trigger timestamps (4 MHz timer; they step alternately by about 0x555 and 0x672 ticks, the ring gear's rising and falling edges, so one tooth is about 3015 ticks = 754 µs: the engine was at about 550 rpm, not cranking). No firmware code moves SP there. | coils 1+4 off, 19 µs before |
 | `00001_fail_none.txt`, `00007_fail_none.txt`, `00009_fail_none.txt` | No error recorded (watchdog or power reset) | |
 
 Why these look electrical rather than a code path:
