@@ -1,0 +1,4 @@
+Reset Cause: NVIC_SystemReset or by debugger
+WD resets: 0
+Power cycle count: 9
+rusEFI v20260615@2239111524

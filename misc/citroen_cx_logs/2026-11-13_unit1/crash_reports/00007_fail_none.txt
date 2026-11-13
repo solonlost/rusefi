@@ -1,0 +1,4 @@
+Reset Cause: Independent hardware watchdog
+WD resets: 1
+Power cycle count: 7
+rusEFI v20260615@2239111524
