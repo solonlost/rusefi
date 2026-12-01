@@ -1,0 +1,3 @@
+b3543bc308dd4b321ba3359fad910fc9  rusefi.bin
+63eaa5b4d22e25a6bcca1ebab2cab8fe  rusefi.srec
+59f30269a49706329b994f83469163ad  rusefi_uaefi_pro.ini

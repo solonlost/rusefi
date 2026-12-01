@@ -1,0 +1,137 @@
+Reset Cause: NVIC_SystemReset or by debugger
+WD resets: 0
+CPUID 0x411FC270 (part 0xC27 r1p0), IDCODE 0x10016451 (DEV_ID 0x451 REV_ID 0x1001)
+Power cycle count: 1
+Last error type HardFault
+type: 0x00000004 addr: 0x00000000 CSFR: 0x00000001
+r0  0x00000009
+r1  0x00000003
+r2  0x000a0009
+r3  0x00000013
+r12 0x55555555
+lr (thread)  0x002116df
+pc  0x55555554
+xpsr  0x21000000
+Last ignition event before the reset: coils 1+4 (B13+B10) off, 19 us before the fault
+ISR trace of the last boot: times in us from t0; t_out=open: entered, not left before the reset
+isr_trace t0=coil_event fault=19.500 max_scheduler_callback_us=59.000 entries=30
+coil_event_isr irq=50 name=TIM5 prio=4 t_in=-3.500 t_out=17.000 t_coil=0.000
+isr irq=67 name=OTG_FS prio=14 t_in=-934.500 t_out=-929.750
+exti line=1 input=trigger1 pin=C17 t_in=-849.250 t_out=-848.500
+isr irq=31 name=handoff prio=3 t_in=-848.250 t_out=-842.750
+isr irq=67 name=OTG_FS prio=14 t_in=-817.000 t_out=-813.500
+isr irq=56 name=DMA2_S0 prio=10 t_in=-800.750 t_out=-797.750
+isr irq=67 name=OTG_FS prio=14 t_in=-705.250 t_out=-701.500
+exti line=1 input=trigger1 pin=C17 t_in=-661.250 t_out=-660.750
+isr irq=31 name=handoff prio=3 t_in=-660.250 t_out=-631.250
+isr irq=67 name=OTG_FS prio=14 t_in=-477.500 t_out=-469.000
+isr irq=67 name=OTG_FS prio=14 t_in=-465.500 t_out=-463.500
+exti line=1 input=trigger1 pin=C17 t_in=-434.750 t_out=-434.250
+isr irq=31 name=handoff prio=3 t_in=-433.750 t_out=-428.500
+isr irq=67 name=OTG_FS prio=14 t_in=-370.000 t_out=-366.250
+isr irq=-1 name=SysTick prio=8 t_in=-350.750 t_out=-345.250
+isr irq=58 name=DMA2_S2 prio=5 t_in=-283.500 t_out=-278.500
+isr irq=67 name=OTG_FS prio=14 t_in=-258.000 t_out=-254.500
+exti line=1 input=trigger1 pin=C17 t_in=-249.500 t_out=-249.000
+isr irq=31 name=handoff prio=3 t_in=-248.500 t_out=-213.250
+isr irq=60 name=DMA2_S4 prio=5 t_in=-212.250 t_out=-208.000
+isr irq=54 name=TIM6 prio=5 t_in=-192.250 t_out=-189.250
+isr irq=58 name=DMA2_S2 prio=5 t_in=-183.750 t_out=-178.500
+isr irq=60 name=DMA2_S4 prio=5 t_in=-162.750 t_out=-158.750
+isr irq=67 name=OTG_FS prio=14 t_in=-145.250 t_out=-141.250
+isr irq=60 name=DMA2_S4 prio=5 t_in=-136.500 t_out=-132.500
+isr irq=54 name=TIM6 prio=5 t_in=-92.250 t_out=-89.250
+isr irq=58 name=DMA2_S2 prio=5 t_in=-84.000 t_out=-78.500
+exti line=1 input=trigger1 pin=C17 t_in=-18.500 t_out=-18.000
+isr irq=31 name=handoff prio=3 t_in=-17.500 t_out=-12.250
+isr irq=20 name=CAN1 prio=11 t_in=-11.250 t_out=-8.000
+isr irq=50 name=TIM5 prio=4 t_in=-3.500 t_out=17.000
+edge line=0 input=trigger2 pin=C18 t=-10074.250
+edge line=1 input=trigger1 pin=C17 t=-18.500
+edge line=12 input=cam1 pin=C5 t=-14156.250
+SP 0x20000248
+ 0x20000248: 0x00000009
+ 0x2000024c: 0x00000003
+ 0x20000250: 0x000a0009
+ 0x20000254: 0x00000013
+ 0x20000258: 0x55555555
+ 0x2000025c: 0x002116df
+ 0x20000260: 0x55555554
+ 0x20000264: 0x21000000
+ 0x20000268: 0x20000000
+ 0x2000026c: 0x2003b758
+ 0x20000274: 0x200003b8
+ 0x20000278: 0x000000f0
+ 0x2000027c: 0x002116df
+ 0x20000288: 0x200003b8
+ 0x2000028c: 0x0808bf58
+ 0x20000290: 0x00000005
+ 0x20000294: 0x002672d1
+ 0x20000298: 0x002672ca
+ 0x2000029c: 0x21000000
+ 0x200002a0: 0x55555555
+ 0x200002a4: 0x55555555
+ 0x200002a8: 0x55555555
+ 0x200002ac: 0x55555555
+ 0x200002b0: 0x55555555
+ 0x200002b4: 0x55555555
+ 0x200002b8: 0x55555555
+ 0x200002bc: 0x55555555
+ 0x200002c0: 0x55555555
+ 0x200002c4: 0x00273a8f
+ 0x200002cc: 0x55555555
+ 0x200002d0: 0x55440151
+ 0x200002d4: 0x55555555
+ 0x200002d8: 0x55555555
+ 0x200002dc: 0x55555555
+ 0x200002e4: 0x00267269
+ 0x200002e8: 0x0bc3e170
+ 0x200002ec: 0x55555555
+ 0x200002f0: 0x55555555
+ 0x200002f4: 0x55555555
+ 0x200002f8: 0x55555555
+ 0x200002fc: 0x55555555
+ 0x20000300: 0x55555555
+ 0x20000304: 0x55555555
+ 0x20000308: 0x55555555
+ 0x2000030c: 0x55555555
+ 0x20000310: 0x55555555
+ 0x20000314: 0x55555555
+ 0x20000318: 0x55555555
+ 0x2000031c: 0x55555555
+ 0x20000320: 0x55555555
+ 0x20000324: 0x00279f35
+ 0x20000328: 0x20000000
+ 0x2000032c: 0x55555555
+ 0x20000330: 0x55555555
+ 0x20000334: 0x55555555
+ 0x20000338: 0x55555555
+ 0x2000033c: 0x55555555
+ 0x20000340: 0x55555555
+ 0x20000344: 0x002117b7
+ 0x20000348: 0x20022480
+ 0x2000034c: 0x20022480
+ 0x20000350: 0x00000086
+ 0x20000354: 0x2000025c
+ 0x20000358: 0x20000730
+ 0x2000035c: 0x20016e58
+ 0x20000360: 0x20022480
+ 0x20000364: 0x0809287e
+ 0x20000368: 0x20000008
+ 0x2000036c: 0x55010001
+ 0x20000370: 0x00000035
+ 0x20000378: 0x20000378
+ 0x2000037c: 0x2000037c
+ 0x20000380: 0x2000037c
+ 0x2000038c: 0x00000086
+ 0x20000390: 0x20020f58
+ 0x20000394: 0x00000ee4
+ 0x20000398: 0x5555550a
+ 0x2000039c: 0x55555555
+ 0x200003a0: 0x00000086
+ 0x200003a4: 0x00000001
+ 0x200003a8: 0x20000348
+ 0x200003ac: 0x0809287e
+ 0x200003bc: 0x00000008
+ 0x200003c0: 0x00000190
+rusEFI v20260615@2239111524

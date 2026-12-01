@@ -1,0 +1,1 @@
+18b7498cd7e9cc2d147b06037427f1afc0756a57 CX: crank speed from the ring teeth for dwell, angle-time conversion and cranking/running
