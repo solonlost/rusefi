@@ -11,4 +11,11 @@ Small Python scripts (standard library plus numpy for the `.mlg` reader). They w
 | `ecu_text.py` | Reads the rusEFI console text over USB and sends console commands (TunerStudio protocol). |
 | `tune_vs_ecu.py` | Compares every setting of a `.msq` tune with the ECU, and can write the differing ones. Expects the firmware's `.ini` at `../projectCfg/mainController.ini`. |
 
+| `tdc_from_cranking.py` | Estimates the TDC position from the cranking-speed dips in a log. |
+| `standstill_check.py` | Looks for trigger edges with the engine standing. |
+| `crash_phase.py`, `cam_to_crash.py` | Place each ECU reboot in the engine cycle and relative to the last cam pulse, from `.mlg` logs. |
+| `config_history.py` | Keeps every version of the tunes and logs which settings changed. |
+| `fetch_sd_logs.sh` | Copies the logs from the ECU's SD card over USB. |
+| `make_pinout_pdf.py` | Builds the PDFs in `../project_notes/` from their Markdown. |
+
 None of them reads the binary `.teeth` format yet.
